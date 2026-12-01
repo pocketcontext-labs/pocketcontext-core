@@ -37,6 +37,10 @@ type HostedConfig struct {
 	// only the six-digit code. The transport must bound its own I/O and return
 	// an error on a failed or unconfirmed submission. Leave SMTP and From empty.
 	SendSignInCode func(code string) error
+	// IdentityLogin is optional and only supported for single-account guests.
+	// The product explicitly allowlists IdentityLoginPath.
+	IdentityLogin     *HostedIdentityLogin
+	IdentityLoginPath string
 }
 
 func plainEmail(address string) bool {

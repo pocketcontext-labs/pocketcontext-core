@@ -378,6 +378,9 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 				return err
 			}
 			local.codeOnly = opts.HostedConfig.SendSignInCode != nil
+			if err := local.registerIdentityLogin(e, opts.HostedConfig); err != nil {
+				return err
+			}
 			if err := atomicfile.WriteAtomic(filepath.Join(p.Cache, "hosted.json"), []byte(`{"version":1}`), 0600); err != nil {
 				return err
 			}

@@ -26,19 +26,20 @@ import (
 // Every other API still requires an ordinary users token.
 
 type localRoutes struct {
-	p         *Project
-	store     *Store
-	key       string
-	stop      chan struct{}
-	codes     codeStore
-	uiDev     string
-	listeners *listenerSet
-	nameMu    sync.RWMutex
-	publicURL string
-	mcp       bool
-	hosted    bool
-	codeOnly  bool
-	clock     func() time.Time // hosted rate limits; nil means time.Now
+	p             *Project
+	store         *Store
+	key           string
+	stop          chan struct{}
+	codes         codeStore
+	uiDev         string
+	listeners     *listenerSet
+	nameMu        sync.RWMutex
+	publicURL     string
+	mcp           bool
+	hosted        bool
+	codeOnly      bool
+	identityLogin bool
+	clock         func() time.Time // hosted rate limits; nil means time.Now
 
 }
 
@@ -181,10 +182,14 @@ func (l *localRoutes) register(e *core.ServeEvent) error {
 			mode = "email"
 		}
 		re.Response.Header().Set("Cache-Control", "no-store")
+		result := map[string]any{"mode": mode}
 		if l.codeOnly {
-			return re.JSON(http.StatusOK, map[string]any{"mode": mode, "codeOnly": true})
+			result["codeOnly"] = true
 		}
-		return re.JSON(http.StatusOK, map[string]string{"mode": mode})
+		if l.identityLogin {
+			result["identitySignIn"] = true
+		}
+		return re.JSON(http.StatusOK, result)
 	})
 	if rt.cfg.Hooks.Routes != nil {
 		if err := rt.cfg.Hooks.Routes(e); err != nil {

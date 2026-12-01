@@ -39,6 +39,20 @@ The app can omit `Text.OTPCodeEmail` for this mode.
 PocketBase handles asynchronous submission errors and pending OTP cleanup as
 in SMTP mode. Without a callback, hosted sign-in uses the existing SMTP flow.
 
+## Optional external sign-in for a hosted owner
+
+A hosted single-account application can configure `HostedConfig.IdentityLogin`
+and `IdentityLoginPath`. The app must explicitly allowlist GET and POST on
+that path. The reader learns that the option is available through
+`identitySignIn: true` in the auth-mode response. The GET starts a browser
+transaction with PKCE. The reader at the registered callback sends its code
+and state as JSON to POST on the same path.
+
+Configure an exact issuer, client ID, subject, callback and trusted signing
+key. Core validates the returned ID token and opens a session for the
+existing local owner. Startup, local session use and email-code sign-in
+require no issuer request. Removing the configuration disables the option.
+
 ## Multiple hosted accounts
 
 With `Policy.Accounts` set to `AccountsMulti` (which needs `Policy.Hosted`), a hosted instance holds other `users` records beside the `OWNER_EMAIL` account. Local and tunnel modes keep exactly one local account in both modes, and a database that has held hosted accounts is refused for them. The application's own hooks must accept more than one `users` record (and the deletion of accounts that never signed in).

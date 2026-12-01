@@ -73,6 +73,11 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 	local := &localRoutes{p: p, hosted: opts.Hosted, mcp: opts.MCP, publicURL: "https://" + opts.Domain, clock: opts.Clock}
 	local.codeOnly = opts.Hosted && opts.HostedConfig.SendSignInCode != nil
 	event := &core.ServeEvent{App: app, Router: router}
+	if opts.Hosted {
+		if err := local.registerIdentityLogin(event, opts.HostedConfig); err != nil {
+			return nil, err
+		}
+	}
 	if err := local.register(event); err != nil {
 		return nil, err
 	}

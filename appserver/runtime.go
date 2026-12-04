@@ -160,6 +160,11 @@ type Hooks struct {
 	// is ignored). Nil, false or an error creates nothing, and the response is
 	// the same in every case.
 	AllowSignIn func(app core.App, email string) (bool, error)
+	// MCPRedirectExceptions returns additional exact private-scheme OAuth
+	// callback URIs permitted for remote MCP clients alongside the startup
+	// environment variable. Evaluated live on registration and authorization;
+	// invalid entries are ignored.
+	MCPRedirectExceptions func(app core.App) ([]string, error)
 }
 
 // RegisterContext is the state available to Hooks.Register.

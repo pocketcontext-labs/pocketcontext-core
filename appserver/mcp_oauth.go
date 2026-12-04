@@ -384,14 +384,63 @@ func parseOAuthRedirectExceptions(name, raw string) (map[string]bool, error) {
 	if len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &redirects) != nil || redirects == nil || len(redirects) > 32 {
 		return nil, errors.New(name + " must be a JSON array of at most 32 exact private callbacks")
 	}
-	for i, redirect := range redirects {
-		u, reason := parseOAuthRedirect(redirect)
-		if reason != "" || !safeOAuthPrivateRedirect(u) {
-			return nil, fmt.Errorf("%s[%d]: a safe, absolute private callback is required", name, i)
-		}
+	valid, err := ValidateOAuthRedirectExceptions(redirects)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	for _, redirect := range valid {
 		result[redirect] = true
 	}
 	return result, nil
+}
+
+// ValidateOAuthRedirectExceptions checks a list of exact private-scheme OAuth
+// callback URIs (at most 32, unique, safe absolute private URIs) and returns
+// the deduplicated list in input order. Errors never echo raw URI values.
+func ValidateOAuthRedirectExceptions(redirects []string) ([]string, error) {
+	if len(redirects) > 32 {
+		return nil, errors.New("at most 32 exact private callbacks are allowed")
+	}
+	seen := make(map[string]bool, len(redirects))
+	out := make([]string, 0, len(redirects))
+	for i, redirect := range redirects {
+		u, reason := parseOAuthRedirect(redirect)
+		if reason != "" || !safeOAuthPrivateRedirect(u) {
+			return nil, fmt.Errorf("[%d]: a safe, absolute private callback is required", i)
+		}
+		if !seen[redirect] {
+			seen[redirect] = true
+			out = append(out, redirect)
+		}
+	}
+	return out, nil
+}
+
+func (o *mcpOAuth) currentRedirectExceptions() map[string]bool {
+	hook := o.rt.cfg.Hooks.MCPRedirectExceptions
+	if hook == nil {
+		return o.redirectExceptions
+	}
+	dynamic, err := hook(o.app)
+	if err != nil || len(dynamic) == 0 {
+		return o.redirectExceptions
+	}
+	merged := make(map[string]bool, len(o.redirectExceptions)+min(len(dynamic), 32))
+	for k, v := range o.redirectExceptions {
+		merged[k] = v
+	}
+	added := 0
+	for _, redirect := range dynamic {
+		if added >= 32 {
+			break
+		}
+		u, reason := parseOAuthRedirect(redirect)
+		if reason == "" && safeOAuthPrivateRedirect(u) {
+			merged[redirect] = true
+			added++
+		}
+	}
+	return merged
 }
 func oauthRoute(method, p string) bool {
 	switch p {
@@ -459,8 +508,9 @@ func (o *mcpOAuth) register(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_client_metadata", "Use supported exact callback URIs and client authentication.")
 		return
 	}
+	exceptions := o.currentRedirectExceptions()
 	for i, redirect := range in.Redirects {
-		if reason := oauthRedirectError(redirect, o.redirectExceptions); reason != "" {
+		if reason := oauthRedirectError(redirect, exceptions); reason != "" {
 			oauthError(w, 400, "invalid_redirect_uri", fmt.Sprintf("redirect_uris[%d]: %s", i, reason))
 			return
 		}
@@ -530,7 +580,7 @@ func (o *mcpOAuth) authRequest(q url.Values) (oauthClient, error) {
 	if !found {
 		return c, errors.New("redirect_uri must exactly match a registered callback")
 	}
-	if oauthRedirectError(redirect, o.redirectExceptions) != "" {
+	if oauthRedirectError(redirect, o.currentRedirectExceptions()) != "" {
 		return c, errors.New("redirect_uri is no longer permitted by operator policy")
 	}
 	if q.Get("response_type") != "code" {

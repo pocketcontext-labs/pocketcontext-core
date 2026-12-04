@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 type oauthFixture struct {
@@ -538,6 +540,41 @@ func TestMCPOAuthRedirectExceptionRemoval(t *testing.T) {
 	if len(o.codes) != 0 || len(o.state.Grants) != 0 {
 		t.Fatal("removed exception authorized new access")
 	}
+}
+
+func TestMCPOAuthDynamicRedirectExceptionsHook(t *testing.T) {
+	const callback = "cursor://anysphere.cursor-mcp/oauth/callback"
+	var dynamic []string
+	cfg := testRT.cfg
+	cfg.Hooks.MCPRedirectExceptions = func(core.App) ([]string, error) {
+		return dynamic, nil
+	}
+	rt, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(t)
+	p := &Project{rt: rt, Cache: t.TempDir(), Config: ProjectConfig{Port: 8123, Instance: "dynamic-oauth"}}
+	o, err := newMCPOAuth(a.app, p, "knowledge.example.com", http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &oauthFixture{t: t, a: a, p: p, o: o, h: publicHandler(rt, a.app, "knowledge.example.com", http.NotFoundHandler(), o)}
+
+	body, _ := json.Marshal(map[string]any{"redirect_uris": []string{callback}, "token_endpoint_auth_method": "none"})
+	// Rejected before enabling dynamically.
+	f.request("POST", "/oauth/register", "", string(body), "application/json", 400)
+
+	// Enable dynamically without restart; unsafe entries in the hook are ignored.
+	dynamic = []string{callback, "javascript:alert(1)"}
+	client := f.request("POST", "/oauth/register", "", string(body), "application/json", 201)["client_id"].(string)
+	q := f.authorization(client, strings.Repeat("v", 64))
+	q.Set("redirect_uri", callback)
+	f.request("GET", "/oauth/authorize?"+q.Encode(), "", "", "", 200)
+
+	// Disable dynamically without restart; authorization is blocked immediately.
+	dynamic = nil
+	f.request("GET", "/oauth/authorize?"+q.Encode(), "", "", "", 400)
 }
 
 func TestMCPOAuthUnsafeNativeCallbacks(t *testing.T) {

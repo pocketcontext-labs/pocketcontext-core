@@ -2,6 +2,7 @@ package appserver
 
 import (
 	"crypto/rsa"
+	"crypto/subtle"
 	"errors"
 	"slices"
 	"time"
@@ -53,7 +54,7 @@ func (binding HostedIdentityBinding) Verify(assertion, nonce string) error {
 		jwt.WithExpirationRequired(),
 		jwt.WithStrictDecoding(),
 	)
-	if err != nil || claims.Nonce != nonce ||
+	if err != nil || subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(nonce)) != 1 ||
 		!slices.Equal(claims.Audience, []string{binding.Audience}) ||
 		claims.IssuedAt == nil || !claims.ExpiresAt.After(claims.IssuedAt.Time) ||
 		claims.ExpiresAt.Sub(claims.IssuedAt.Time) > maxHostedIdentityLifetime {

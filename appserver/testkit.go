@@ -92,7 +92,11 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 		}
 		oauth.hosted = opts.Hosted
 	}
-	public := newPublicHandler(rt, app, opts.Domain, raw, publicHandlerOptions{hosted: opts.Hosted, proxy: opts.HostedProxy}, oauth)
+	identityLoginPath := ""
+	if opts.HostedConfig != nil && opts.HostedConfig.IdentityLogin != nil {
+		identityLoginPath = opts.HostedConfig.IdentityLoginPath
+	}
+	public := newPublicHandler(rt, app, opts.Domain, raw, publicHandlerOptions{hosted: opts.Hosted, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath}, oauth)
 	return &TestServer{rt: rt, project: p, local: local, router: raw, public: public}, nil
 }
 

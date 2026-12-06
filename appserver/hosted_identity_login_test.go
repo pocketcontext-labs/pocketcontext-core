@@ -63,7 +63,7 @@ func TestHostedIdentityLoginStartsBrowserTransaction(t *testing.T) {
 		t.Fatalf("invalid transaction cookie: %v", cookies)
 	}
 	parts := strings.Split(cookies[0].Value, ".")
-	if len(parts) != 3 {
+	if len(parts) != 4 {
 		t.Fatal("invalid transaction cookie format")
 	}
 	challenge := sha256.Sum256([]byte(parts[2]))
@@ -196,6 +196,82 @@ func TestHostedIdentityLoginIssuesLocalSession(t *testing.T) {
 	owner, err := a.app.FindAuthRecordByToken(result.Token, core.TokenTypeAuth)
 	if err != nil || owner.Id != a.user.Id {
 		t.Fatalf("session is not for the existing hosted owner: %v", err)
+	}
+}
+
+func TestHostedIdentityLoginRejectsForgedCookieAndRateLimits(t *testing.T) {
+	const domain = "guest.example"
+	const path = "/api/fixture/identity-login"
+	rt, err := New(fixtureConfig(func(method, p string) bool {
+		return fixturePublicRoute(method, p) || p == path && (method == http.MethodGet || method == http.MethodPost)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestAppRT(t, rt)
+	var exchanges atomic.Int32
+	issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exchanges.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer issuer.Close()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &HostedConfig{
+		OwnerEmail:        a.user.Email(),
+		IdentityLoginPath: path,
+		IdentityLogin: &HostedIdentityLogin{
+			Binding: HostedIdentityBinding{
+				Issuer: issuer.URL, Audience: "workspace-a", Subject: "owner-a",
+				Keys: map[string]*rsa.PublicKey{"active": &key.PublicKey},
+			},
+			AuthorizationURL: issuer.URL + "/", TokenURL: issuer.URL + "/token", RedirectURL: "https://" + domain + "/",
+		},
+	}
+	server, err := rt.NewTestServer(a.app, TestServerOptions{Hosted: true, HostedConfig: cfg, Domain: domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := server.Public()
+
+	// 1. Forged cookie (even with 4x43-char segments) must be rejected before contacting TokenURL.
+	seg := strings.Repeat("a", 43)
+	forgedCookie := &http.Cookie{Name: identityLoginCookie, Value: seg + "." + seg + "." + seg + "." + seg}
+	req := httptest.NewRequest(http.MethodPost, "https://"+domain+path, strings.NewReader(`{"code":"abc","state":"`+seg+`"}`))
+	req.Host = domain
+	req.RemoteAddr = "198.51.100.10:12345"
+	req.Header.Set("Origin", "https://"+domain)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(forgedCookie)
+	w := httptest.NewRecorder()
+	public.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || exchanges.Load() != 0 {
+		t.Fatalf("forged cookie: status=%d exchanges=%d body=%s", w.Code, exchanges.Load(), w.Body)
+	}
+
+	// 2. Public auth rate limit must throttle repeated requests to the identity login path.
+	throttled := false
+	for range 15 {
+		r := httptest.NewRequest(http.MethodPost, "https://"+domain+path, strings.NewReader(`{"code":"abc","state":"`+seg+`"}`))
+		r.Host = domain
+		r.RemoteAddr = "198.51.100.11:12345"
+		r.Header.Set("Origin", "https://"+domain)
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(forgedCookie)
+		rec := httptest.NewRecorder()
+		public.ServeHTTP(rec, r)
+		if rec.Code == http.StatusTooManyRequests {
+			throttled = true
+			break
+		}
+	}
+	if !throttled {
+		t.Fatal("expected publicAuthLimiter to throttle identity login route")
+	}
+	if exchanges.Load() != 0 {
+		t.Fatalf("forged cookies must never reach token endpoint, got %d", exchanges.Load())
 	}
 }
 

@@ -122,9 +122,10 @@ func publicHandlerModeWithUIDev(rt *Runtime, app core.App, domain string, next h
 // hosted plain HTTP serving; native HTTPS never trusts a forwarded header.
 // limiter, when set, is the per-address sign-in limiter (tests inspect it).
 type publicHandlerOptions struct {
-	hosted, uiDev bool
-	proxy         *HostedProxy
-	limiter       *publicAuthLimiter
+	hosted, uiDev     bool
+	proxy             *HostedProxy
+	limiter           *publicAuthLimiter
+	identityLoginPath string
 }
 
 func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handler, opts publicHandlerOptions, mcp *mcpOAuth) http.Handler {
@@ -182,6 +183,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		}
 		isOAuth := mcp != nil && oauthRoute(r.Method, r.URL.Path)
 		isOTP := hosted && r.Method == http.MethodPost && (r.URL.Path == "/api/collections/users/request-otp" || r.URL.Path == "/api/collections/users/auth-with-otp" || r.URL.Path == OTPCodePath)
+		isIdentityLogin := hosted && opts.identityLoginPath != "" && r.URL.Path == opts.identityLoginPath && (r.Method == http.MethodGet || r.Method == http.MethodPost)
 		if hosted && (r.URL.Path == "/api/collections/users/auth-with-password" || r.URL.Path == "/api/bundle/redeem" || strings.HasPrefix(r.URL.Path, "/bundle/login")) {
 			http.NotFound(w, r)
 			return
@@ -221,7 +223,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 				otpMu.Lock()
 				defer otpMu.Unlock()
 			}
-		} else if r.URL.Path == "/api/bundle/redeem" || r.URL.Path == "/api/collections/users/auth-with-password" {
+		} else if isIdentityLogin || r.URL.Path == "/api/bundle/redeem" || r.URL.Path == "/api/collections/users/auth-with-password" {
 			w.Header().Set("Cache-Control", "no-store")
 			if !limiter.allow(r.RemoteAddr) {
 				writeRateLimit(app, w, r, limiter.rejection(r.RemoteAddr, "public_auth"), "Too many sign-in attempts. Try again shortly.")

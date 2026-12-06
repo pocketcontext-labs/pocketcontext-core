@@ -1,8 +1,10 @@
 package appserver
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -54,6 +56,16 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 		return errors.New("invalid hosted identity login configuration")
 	}
 
+	var macKey [32]byte
+	if _, err := rand.Read(macKey[:]); err != nil {
+		return err
+	}
+	signTransaction := func(payload string) string {
+		mac := hmac.New(sha256.New, macKey[:])
+		mac.Write([]byte(payload))
+		return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+
 	e.Router.GET(path, func(re *core.RequestEvent) error {
 		if re.Request.Host != callback.Host {
 			return re.ForbiddenError("Could not start sign-in.", nil)
@@ -69,8 +81,9 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 			"state": {state}, "nonce": {nonce},
 			"code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		}.Encode()
+		payload := strings.Join([]string{state, nonce, verifier}, ".")
 		re.Response.Header().Set("Cache-Control", "no-store")
-		http.SetCookie(re.Response, identityCookie(strings.Join([]string{state, nonce, verifier}, "."), 300))
+		http.SetCookie(re.Response, identityCookie(payload+"."+signTransaction(payload), 300))
 		return re.Redirect(http.StatusSeeOther, target.String())
 	})
 	callbackOrigin := callback.Scheme + "://" + callback.Host
@@ -84,13 +97,20 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 			return re.BadRequestError("Start sign-in again.", nil)
 		}
 		parts := strings.Split(cookie.Value, ".")
+		if len(parts) != 4 || len(parts[0]) != 43 || len(parts[1]) != 43 || len(parts[2]) != 43 || len(parts[3]) != 43 {
+			return re.BadRequestError("Start sign-in again.", nil)
+		}
+		payload := strings.Join(parts[:3], ".")
+		if !hmac.Equal([]byte(parts[3]), []byte(signTransaction(payload))) {
+			return re.BadRequestError("Start sign-in again.", nil)
+		}
 		var form struct {
 			Code  string `json:"code"`
 			State string `json:"state"`
 		}
-		if err := re.BindBody(&form); err != nil || len(parts) != 3 || len(parts[0]) != 43 ||
-			len(parts[1]) != 43 || len(parts[2]) != 43 ||
-			form.State != parts[0] || form.Code == "" || len(form.Code) > 1024 {
+		if err := re.BindBody(&form); err != nil ||
+			subtle.ConstantTimeCompare([]byte(form.State), []byte(parts[0])) != 1 ||
+			form.Code == "" || len(form.Code) > 1024 {
 			return re.BadRequestError("Start sign-in again.", nil)
 		}
 		http.SetCookie(re.Response, identityCookie("", -1))

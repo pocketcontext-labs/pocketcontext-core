@@ -6,7 +6,9 @@ import (
 	"archive/zip"
 	"compress/flate"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +30,9 @@ const (
 	FormatV1 = "drop-backup/v1"
 	// DefaultMaxBytes caps archive size at 5 GiB when callers do not specify a smaller limit.
 	DefaultMaxBytes int64 = 5 << 30
-	maxManifestSize int64 = 1 << 20
+	// DefaultMaxEntries caps ZIP file entry count to prevent inode exhaustion bombs.
+	DefaultMaxEntries int = 50000
+	maxManifestSize   int64 = 1 << 20
 )
 
 var (
@@ -74,12 +78,16 @@ type CreateOptions struct {
 	MaxBytes           int64
 	TempDir            string
 	Now                func() time.Time
+	// SanitizeDB, if set, runs on the standalone snapshot DB before archiving
+	// (e.g. to scrub live credentials and ephemeral auth state).
+	SanitizeDB func(ctx context.Context, dbPath string) error
 }
 
 // ExtractOptions configures portable backup extraction and validation.
 type ExtractOptions struct {
 	ExpectedApp string
 	MaxBytes    int64
+	MaxEntries  int
 	ValidateDB  func(dbPath string) error
 }
 
@@ -163,7 +171,8 @@ func SnapshotSQLite(ctx context.Context, sourceDB, destDB string) error {
 	return nil
 }
 
-// CheckSQLiteIntegrity opens a database read-only and verifies PRAGMA integrity_check.
+// CheckSQLiteIntegrity opens a database read-only with trusted_schema=OFF and
+// verifies PRAGMA integrity_check.
 func CheckSQLiteIntegrity(ctx context.Context, dbPath string) error {
 	u := sqliteuri.File(dbPath)
 	u.RawQuery = "mode=ro&_busy_timeout=5000"
@@ -172,12 +181,217 @@ func CheckSQLiteIntegrity(ctx context.Context, dbPath string) error {
 		return err
 	}
 	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("sqlite integrity check: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA trusted_schema = OFF"); err != nil {
+		return fmt.Errorf("sqlite integrity check: %w", err)
+	}
 	var result string
-	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result); err != nil {
 		return fmt.Errorf("sqlite integrity check: %w", err)
 	}
 	if result != "ok" {
 		return fmt.Errorf("sqlite integrity check failed: %s", result)
+	}
+	return nil
+}
+
+// SafeSchemaOptions configures ValidateSafeSQLiteSchema.
+type SafeSchemaOptions struct {
+	// AllowedTriggerDDL maps exact trigger name to its exact permitted SQL DDL.
+	// Any trigger not matching both name and exact DDL is rejected.
+	AllowedTriggerDDL map[string]string
+}
+
+// ValidateSafeSQLiteSchema inspects sqlite_schema with trusted_schema=OFF and
+// rejects views, virtual tables, and unapproved triggers from untrusted backups.
+func ValidateSafeSQLiteSchema(ctx context.Context, dbPath string, opts SafeSchemaOptions) error {
+	u := sqliteuri.File(dbPath)
+	u.RawQuery = "mode=ro&_busy_timeout=5000"
+	db, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA trusted_schema = OFF"); err != nil {
+		return err
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT type, name, coalesce(sql, '') FROM sqlite_schema")
+	if err != nil {
+		return fmt.Errorf("%w: inspect sqlite_schema: %v", ErrInvalidArchive, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, name, ddl string
+		if err := rows.Scan(&kind, &name, &ddl); err != nil {
+			return fmt.Errorf("%w: scan sqlite_schema: %v", ErrInvalidArchive, err)
+		}
+		switch kind {
+		case "table":
+			norm := strings.ToUpper(strings.Join(strings.Fields(ddl), " "))
+			if strings.HasPrefix(norm, "CREATE VIRTUAL TABLE") {
+				return fmt.Errorf("%w: virtual table %q is not allowed", ErrInvalidArchive, name)
+			}
+		case "index":
+			// Indexes on normal tables are permitted.
+		case "trigger":
+			want, ok := opts.AllowedTriggerDDL[name]
+			if !ok || strings.TrimSpace(ddl) != strings.TrimSpace(want) {
+				return fmt.Errorf("%w: unexpected trigger %q", ErrInvalidArchive, name)
+			}
+		default:
+			return fmt.Errorf("%w: unsupported schema object %s %q", ErrInvalidArchive, kind, name)
+		}
+	}
+	return rows.Err()
+}
+
+// ScrubPocketBaseAuthSnapshot rotates PocketBase auth/file signing secrets and
+// record token keys inside an exported snapshot database and clears transient
+// OTP and auth-origin rows so a copied archive cannot forge tokens against a
+// running source instance.
+func ScrubPocketBaseAuthSnapshot(ctx context.Context, dbPath string) error {
+	u := sqliteuri.File(dbPath)
+	u.RawQuery = "_busy_timeout=5000"
+	db, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "PRAGMA trusted_schema = OFF"); err != nil {
+		return err
+	}
+	hasTable := func(name string) bool {
+		var found string
+		err := conn.QueryRowContext(ctx, "SELECT name FROM sqlite_schema WHERE type='table' AND name=?", name).Scan(&found)
+		return err == nil && found == name
+	}
+	randomToken := func() (string, error) {
+		var b [25]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(b[:]), nil
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for _, table := range []string{"users", "_superusers"} {
+		if !hasTable(table) {
+			continue
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM "+table)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			tok, err := randomToken()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET tokenKey = ? WHERE id = ?", tok, id); err != nil {
+				return err
+			}
+		}
+	}
+	for _, table := range []string{"_otps", "_authOrigins"} {
+		if hasTable(table) {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+				return err
+			}
+		}
+	}
+	if hasTable("_collections") {
+		rows, err := tx.QueryContext(ctx, "SELECT id, options FROM _collections WHERE type = 'auth'")
+		if err != nil {
+			return err
+		}
+		type colRow struct {
+			id      string
+			options string
+		}
+		var cols []colRow
+		for rows.Next() {
+			var c colRow
+			if err := rows.Scan(&c.id, &c.options); err != nil {
+				rows.Close()
+				return err
+			}
+			cols = append(cols, c)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		tokenSections := []string{"authToken", "fileToken", "verificationToken", "passwordResetToken", "emailChangeToken"}
+		for _, c := range cols {
+			if strings.TrimSpace(c.options) == "" {
+				continue
+			}
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(c.options), &doc); err != nil {
+				continue
+			}
+			changed := false
+			for _, sec := range tokenSections {
+				if m, ok := doc[sec].(map[string]any); ok {
+					if s, ok := m["secret"].(string); ok && s != "" {
+						tok, err := randomToken()
+						if err != nil {
+							return err
+						}
+						m["secret"] = tok
+						changed = true
+					}
+				}
+			}
+			if changed {
+				updated, err := json.Marshal(doc)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE _collections SET options = ? WHERE id = ?", string(updated), c.id); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "VACUUM"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -250,6 +464,11 @@ func Write(ctx context.Context, w io.Writer, opts CreateOptions) error {
 	snapPath := filepath.Join(scratch, "data.db")
 	if err := SnapshotSQLite(ctx, opts.LiveDB, snapPath); err != nil {
 		return err
+	}
+	if opts.SanitizeDB != nil {
+		if err := opts.SanitizeDB(ctx, snapPath); err != nil {
+			return err
+		}
 	}
 	if err := CheckSQLiteIntegrity(ctx, snapPath); err != nil {
 		return err
@@ -473,11 +692,18 @@ func ExtractAndValidate(ctx context.Context, zipPath, destDir string, opts Extra
 	if maxBytes <= 0 || maxBytes > DefaultMaxBytes {
 		maxBytes = DefaultMaxBytes
 	}
+	maxEntries := opts.MaxEntries
+	if maxEntries <= 0 || maxEntries > DefaultMaxEntries {
+		maxEntries = DefaultMaxEntries
+	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
 	}
 	defer zr.Close()
+	if len(zr.File) > maxEntries {
+		return nil, fmt.Errorf("%w: archive has too many entries", ErrInvalidArchive)
+	}
 
 	localDir := filepath.Join(destDir, "local")
 	s3Dir := filepath.Join(destDir, "s3")
@@ -531,6 +757,12 @@ func ExtractAndValidate(ctx context.Context, zipPath, destDir string, opts Extra
 		}
 		if !safeRelPath(rel) {
 			return nil, fmt.Errorf("%w: unsafe relative path %q", ErrInvalidArchive, f.Name)
+		}
+		if targetBase == localDir {
+			base := path.Base(rel)
+			if strings.HasSuffix(base, ".db-wal") || strings.HasSuffix(base, ".db-shm") || strings.HasSuffix(base, ".db-journal") || strings.HasPrefix(base, "data.db-") {
+				return nil, fmt.Errorf("%w: forbidden sqlite sidecar %q", ErrInvalidArchive, f.Name)
+			}
 		}
 		destPath := filepath.Join(targetBase, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(destPath), 0700); err != nil {

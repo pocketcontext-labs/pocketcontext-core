@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/atomicfile"
 )
@@ -126,6 +127,35 @@ func (p *Project) EnsureInstance() error {
 
 func (p *Project) URL() string       { return fmt.Sprintf("http://127.0.0.1:%d", p.Config.Port) }
 func (p *Project) LiveDir() string   { return filepath.Join(p.Cache, "live") }
+
+// MatchesSnapshotState reports whether p.DB's current size and modification time
+// match the last recorded working-copy write-back metadata in LiveDir/state.json.
+func (p *Project) MatchesSnapshotState() (bool, error) {
+	var state struct {
+		Base *struct {
+			Size  int64     `json:"size"`
+			Mtime time.Time `json:"mtime"`
+		} `json:"base"`
+	}
+	b, err := os.ReadFile(filepath.Join(p.LiveDir(), "state.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(b, &state); err != nil {
+		return false, fmt.Errorf("read working-copy state: %w", err)
+	}
+	if state.Base == nil {
+		return false, nil
+	}
+	info, err := os.Stat(p.DB)
+	if err != nil {
+		return false, err
+	}
+	return info.Size() == state.Base.Size && info.ModTime().Equal(state.Base.Mtime), nil
+}
 func (p *Project) KeyFile() string   { return filepath.Join(p.Cache, "local.key") }
 func (p *Project) LogFile() string   { return filepath.Join(p.Cache, "server.log") }
 func (p *Project) LeaseFile() string { return p.DB + ".lease" }

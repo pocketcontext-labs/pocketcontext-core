@@ -38,6 +38,9 @@ const (
 	// hostedOwnerIDKey identifies the owner record ID in the app store and
 	// the private PocketBase parameters that travel with a database backup.
 	hostedOwnerIDKey = "contextHostedOwnerID"
+	// HostedOwnerIDParamKey is the exported _params key for backup/restore
+	// owner reconciliation.
+	HostedOwnerIDParamKey = hostedOwnerIDKey
 )
 
 // canonicalEmail trims an address and lower-cases it. Only printable ASCII is

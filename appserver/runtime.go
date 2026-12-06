@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"github.com/dop251/goja"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/appidentity"
 	"github.com/pocketcontext-labs/pocketcontext-core/maintenance"
@@ -26,7 +25,7 @@ type Config struct {
 	Identity appidentity.Identity
 	Version  string // the application's release; compared across server and clients
 	Commit   string
-	Assets   fs.FS // root holding pb_hooks/, pb_migrations/, ui/dist/ and optional server.json
+	Assets   fs.FS // root holding ui/dist/ and optional server.json
 	Policy   Policy
 	Hooks    Hooks
 	Text     Text
@@ -146,12 +145,11 @@ func (p Policy) validate() error {
 type Hooks struct {
 	AfterDatabaseCheck func(p *Project, store *Store) error
 	PreRegister        func(app core.App, p *Project, opts ServeOptions) error // before maintenance.Register
-	Register           func(app core.App, ctx RegisterContext) error           // after jsvm.MustRegister
+	Register           func(app core.App, ctx RegisterContext) error           // after maintenance and account access registration
 	OnServeStart       func(e *core.ServeEvent, p *Project) error              // before local routes are registered
 	Routes             func(e *core.ServeEvent) error                          // inside local route registration
 	Background         func(ctx context.Context, app core.App)                 // after a successful OnServe; cancelled and awaited before the app closes
 	OnHostedRestore    func(app core.App) error                                // first in restoring a hosted instance
-	Bindings           func(vm *goja.Runtime) map[string]any                   // merged into HookGlobal; cannot replace sha256
 	// AllowSignIn decides whether a hosted sign-in request for an address
 	// without an account creates one (Policy.Accounts AccountsMulti only; New
 	// refuses it with AccountsSingle). email is the canonical address
@@ -322,11 +320,6 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	if cfg.Hooks.AllowSignIn != nil && cfg.Policy.Accounts != AccountsMulti {
 		return nil, errors.New("appserver: Hooks.AllowSignIn needs Policy.Accounts AccountsMulti")
-	}
-	if cfg.Hooks.Bindings != nil {
-		if _, collides := cfg.Hooks.Bindings(goja.New())["sha256"]; collides {
-			return nil, errors.New("appserver: Hooks.Bindings must not define sha256")
-		}
 	}
 	if err := cfg.Text.OAuthConsent.Page.validate(); err != nil {
 		return nil, fmt.Errorf("appserver: Text.OAuthConsent: %w", err)

@@ -9,14 +9,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
 )
-
-// HooksConfig returns the hook and migration loader the server uses, so an
-// application's tests can load its real hooks with its real bindings.
-func (rt *Runtime) HooksConfig(appDir, typesDir string) jsvm.Config {
-	return hooksConfig(rt, appDir, typesDir)
-}
 
 // TestServerOptions selects the real request path to compose for a test.
 type TestServerOptions struct {
@@ -61,6 +54,7 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 		}
 	}
 	p := &Project{rt: rt, Cache: opts.Cache, Config: ProjectConfig{Port: rt.cfg.Identity.DefaultPort, Instance: "synthetic-test"}}
+	rt.RegisterAccountAccess(app)
 	if opts.Hosted {
 		if err := configureHosted(rt, app, opts.Domain, opts.HostedConfig, false); err != nil {
 			return nil, err

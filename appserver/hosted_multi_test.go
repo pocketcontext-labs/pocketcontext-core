@@ -20,10 +20,6 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
-	"github.com/dop251/goja"
-
-	"github.com/pocketcontext-labs/pocketcontext-core/appserver/internal/testapp"
 )
 
 // multiRT is the AccountsMulti variant of the fixture application.
@@ -32,9 +28,6 @@ func multiRT(t *testing.T, allow func(core.App, string) (bool, error)) *Runtime 
 	cfg := fixtureConfig(fixturePublicRoute)
 	cfg.Policy.Accounts = AccountsMulti
 	cfg.Hooks.AllowSignIn = allow
-	cfg.Hooks.Bindings = func(*goja.Runtime) map[string]any {
-		return map[string]any{testapp.MultiAccountBinding: func() bool { return true }}
-	}
 	rt, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +48,7 @@ func multiHostedTestApp(t *testing.T, rt *Runtime) (*testApp, http.Handler) {
 func migratedApp(t *testing.T, rt *Runtime) core.App {
 	t.Helper()
 	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
-	jsvm.MustRegister(app, hooksConfig(rt, testAssetsDir(), ""))
+	rt.RegisterAccountAccess(app)
 	if err := app.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}

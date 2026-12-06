@@ -39,7 +39,6 @@ type Identity struct {
 	LocalKeyHeader    string // local key request header, stripped on public listeners
 	LocalAccountEmail string // the local account's persisted sign-in identity
 	ReaderStorageKey  string // browser localStorage key for the reader session
-	HookGlobal        string // JS binding name in hooks and migrations
 }
 
 // Validate fails closed: an empty or unsafe field is an error. Nothing defaults.

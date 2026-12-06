@@ -2,8 +2,6 @@ package appserver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -20,7 +17,6 @@ import (
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	_ "ganigeorgiev.com/pocketbase/pocketbase/migrations" // system migrations
-	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/atomicfile"
 	"github.com/pocketcontext-labs/pocketcontext-core/database"
@@ -55,69 +51,6 @@ type ServeOptions struct {
 	// Service starts after the HTTP listeners are ready. Its failure stops the
 	// server; shutdown cancels and waits for it before draining HTTP and flushing.
 	Service func(context.Context) error
-}
-
-// unpack writes the embedded application files to a content-addressed cache
-// directory and returns it. Existing complete directories are reused.
-func unpack(p *Project) (string, error) {
-	type entry struct {
-		name string
-		data []byte
-	}
-	var entries []entry
-	h := sha256.New()
-	assets := p.rt.cfg.Assets
-	err := fs.WalkDir(assets, ".", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, err := fs.ReadFile(assets, name)
-		if err != nil {
-			return err
-		}
-		entries = append(entries, entry{name, data})
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
-	for _, e := range entries {
-		fmt.Fprintf(h, "%s\x00%d\x00", e.name, len(e.data))
-		h.Write(e.data)
-	}
-	root := filepath.Join(filepath.Dir(p.Cache), "app")
-	dir := filepath.Join(root, hex.EncodeToString(h.Sum(nil))[:16])
-	if _, err := os.Stat(filepath.Join(dir, ".complete")); err == nil {
-		return dir, nil
-	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", err
-	}
-	temp, err := os.MkdirTemp(root, ".unpack-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(temp)
-	for _, e := range entries {
-		path := filepath.Join(temp, filepath.FromSlash(e.name))
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(path, e.data, 0600); err != nil {
-			return "", err
-		}
-	}
-	if err := os.WriteFile(filepath.Join(temp, ".complete"), nil, 0600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(temp, dir); err != nil {
-		if _, statErr := os.Stat(filepath.Join(dir, ".complete")); statErr == nil {
-			return dir, nil // another process unpacked the same version
-		}
-		return "", err
-	}
-	return dir, nil
 }
 
 // Serve runs the server in the foreground until interrupted or stopped.
@@ -259,13 +192,9 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 			return err
 		}
 	}
-	appDir, err := unpack(p)
+	readerFS, err := fs.Sub(p.rt.cfg.Assets, "ui/dist")
 	if err != nil {
-		return fmt.Errorf("unpacking application files: %w", err)
-	}
-	// Hooks resolve their embedded application files from this directory.
-	if err := os.Chdir(appDir); err != nil {
-		return err
+		return fmt.Errorf("embedded reader assets: %w", err)
 	}
 	key := atomicfile.RandomHex(32)
 	if err := atomicfile.WriteAtomic(p.KeyFile(), []byte(key), 0600); err != nil {
@@ -317,9 +246,9 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 		}
 	}
 	maintenance.Register(app, controller, p.rt.cfg.Policy.Maintenance)
-	jsvm.MustRegister(app, hooksConfig(p.rt, appDir, p.Cache))
+	p.rt.RegisterAccountAccess(app)
 	if hooks.Register != nil {
-		if err := hooks.Register(app, RegisterContext{AppDir: appDir, LivePath: store.livePath(), Project: p}); err != nil {
+		if err := hooks.Register(app, RegisterContext{LivePath: store.livePath(), Project: p}); err != nil {
 			return err
 		}
 	}
@@ -401,7 +330,7 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 		if devUI != nil {
 			devUI.register(e)
 		} else {
-			registerReader(e, filepath.Join(appDir, "ui", "dist"), p.rt.cfg.Policy.ReaderFramesSelf)
+			registerReaderFS(e, readerFS, p.rt.cfg.Policy.ReaderFramesSelf)
 		}
 		if err := e.Next(); err != nil {
 			return err

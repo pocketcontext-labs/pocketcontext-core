@@ -11,7 +11,7 @@ func valid() Identity {
 		SkillName: "fernapp", Marker: ".fernapp", RouterMarker: ".fernapp-router",
 		RegistryNamespace: "fernapp", CacheRoot: "fernapp", SocketHost: "fern.internal", SocketDirPrefix: "fern",
 		DefaultPort: 8201, DatabaseFile: "fern.db", ConfigFile: "fern.json", EnvPrefix: "FERN",
-		LocalKeyHeader: "X-Fern-Local-Key", LocalAccountEmail: "me@fern.localhost", ReaderStorageKey: "fern.reader.auth", HookGlobal: "$fern",
+		LocalKeyHeader: "X-Fern-Local-Key", LocalAccountEmail: "me@fern.localhost", ReaderStorageKey: "fern.reader.auth",
 	}
 }
 

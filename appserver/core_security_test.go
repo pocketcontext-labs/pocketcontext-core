@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"github.com/dop251/goja"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver/internal/testapp"
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver/routepolicytest"
@@ -43,9 +42,6 @@ func TestNewRefusesIncompleteConfig(t *testing.T) {
 		"foreign OTP path": func(c *Config) { c.Text.OTPLoginPath = "//evil.example/login" },
 		"no consent copy":  func(c *Config) { c.Text.OAuthConsent.RequestHTML = "" },
 		"bad consent copy": func(c *Config) { c.Text.OAuthConsent.RequestHTML = "{{.Name" },
-		"shadowed sha256": func(c *Config) {
-			c.Hooks.Bindings = func(*goja.Runtime) map[string]any { return map[string]any{"sha256": 1} }
-		},
 	} {
 		c := base()
 		mutate(&c)
@@ -114,24 +110,6 @@ func TestPublicUIDevRefusedWithoutPolicy(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "https://knowledge.example.com/src/main.tsx", nil))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("development route reached the public handler: %d", w.Code)
-	}
-}
-
-func TestHookBindingsMergeAndKeepSHA256(t *testing.T) {
-	cfg := fixtureConfig(fixturePublicRoute)
-	cfg.Hooks.Bindings = fixtureHooks
-	rt, err := New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vm := goja.New()
-	registerHookBindings(rt, vm)
-	result, err := vm.RunString(`[typeof ` + rt.cfg.Identity.HookGlobal + `.sha256, ` + rt.cfg.Identity.HookGlobal + `.fixtureBinding()].join(",")`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.String() != "function,bound" {
-		t.Fatal(result.String())
 	}
 }
 

@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"io/fs"
 	"os"
 	"regexp"
 
@@ -23,8 +24,12 @@ func readerFrameSrc(framesSelf bool) string {
 }
 
 // registerReader keeps embedded reader routes narrow. Development mode selects
-// its own routes instead; the immutable unpacked application cache is untouched.
+// its own routes instead.
 func registerReader(e *core.ServeEvent, dir string, framesSelf bool) {
+	registerReaderFS(e, os.DirFS(dir), framesSelf)
+}
+
+func registerReaderFS(e *core.ServeEvent, fsys fs.FS, framesSelf bool) {
 	csp := "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self'; " + readerFrameSrc(framesSelf) + "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 	serve := func(re *core.RequestEvent, file string) error {
 		h := re.Response.Header()
@@ -37,7 +42,7 @@ func registerReader(e *core.ServeEvent, dir string, framesSelf bool) {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", csp)
-		return re.FileFS(os.DirFS(dir), file)
+		return re.FileFS(fsys, file)
 	}
 	e.Router.GET("/{$}", func(re *core.RequestEvent) error { return serve(re, "index.html") })
 	e.Router.GET("/assets/{name}", func(re *core.RequestEvent) error {

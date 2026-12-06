@@ -34,13 +34,6 @@ ALLOWED = [
 # without separators, so list the dependency's own string, not the run of
 # characters printed around the match in failures.
 ALLOWED_BINARY = [
-    # PocketBase's JS hook type definitions (ganigeorgiev.com/pocketbase/pocketbase
-    # plugins/jsvm/internal/types/generated/types.d.ts), embedded by the jsvm
-    # plugin that runs pb_hooks; copied from Go's database/sql documentation.
-    (' * For usage examples, see the ' + NEEDLE + ' page at', 'PocketBase jsvm types.d.ts (database/sql docs)'),
-    ('https://golang.org/s/sql' + NEEDLE, 'PocketBase jsvm types.d.ts (database/sql docs)'),
-    # Same file, from gocloud.dev blob documentation (ETag field of blob attributes).
-    ('https://en.' + NEEDLE + 'pedia.org/' + NEEDLE + '/HTTP_ETag', 'PocketBase jsvm types.d.ts (gocloud.dev blob docs)'),
     # Symbol names of tailscale.com/net/dns/publicdns variables, linked in by
     # the tailcat tunnel; present only in unstripped builds.
     ('tailscale.com/net/dns/publicdns.' + NEEDLE + 'mediaDNSv4Addr', 'tailscale.com publicdns symbol (tunnel)'),

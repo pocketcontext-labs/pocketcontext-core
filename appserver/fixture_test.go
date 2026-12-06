@@ -10,8 +10,6 @@ import (
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
-	"github.com/dop251/goja"
 
 	"github.com/pocketcontext-labs/pocketcontext-core/appserver/internal/testapp"
 	"github.com/pocketcontext-labs/pocketcontext-core/maintenance"
@@ -128,10 +126,6 @@ func (a *testApp) request(t *testing.T, method, path, token, body string, want i
 	return data
 }
 
-func fixtureHooks(vm *goja.Runtime) map[string]any {
-	return map[string]any{"fixtureBinding": func() string { return "bound" }}
-}
-
 // newTestApp runs the fixture migrations and hooks on an isolated database and
 // creates the project's one account.
 func newTestApp(t *testing.T) *testApp {
@@ -139,11 +133,11 @@ func newTestApp(t *testing.T) *testApp {
 	return newTestAppRT(t, testRT)
 }
 
-// newTestAppRT is newTestApp with the hooks and bindings of rt.
+// newTestAppRT is newTestApp with the hooks of rt.
 func newTestAppRT(t *testing.T, rt *Runtime) *testApp {
 	t.Helper()
 	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
-	jsvm.MustRegister(app, hooksConfig(rt, testAssetsDir(), ""))
+	rt.RegisterAccountAccess(app)
 	if err := app.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}

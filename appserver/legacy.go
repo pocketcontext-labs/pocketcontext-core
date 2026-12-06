@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 
@@ -104,16 +103,7 @@ func (rt *Runtime) CheckDatabase(db, synced string) error {
 		return nil // an empty database; PocketBase creates the schema
 	}
 	known := map[string]bool{}
-	entries, err := fs.ReadDir(rt.cfg.Assets, "pb_migrations")
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		known[e.Name()] = true
-	}
-	// PocketBase migrations can change the storage contract too. Only checking
-	// JavaScript migrations would allow an older binary to open a database that
-	// a newer PocketBase has changed. Inspect the actual compiled registries.
+	// Inspect the compiled PocketBase system and application migration registries.
 	for _, list := range []*core.MigrationsList{&core.SystemMigrations, &core.AppMigrations} {
 		for _, migration := range list.Items() {
 			known[migration.File] = true

@@ -15,7 +15,6 @@ import (
 
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 )
 
@@ -294,7 +293,7 @@ func TestHostedResendCooldownDoesNotRevealEmail(t *testing.T) {
 
 func TestHostedInitialAccountAndLocalModeGuard(t *testing.T) {
 	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
-	jsvm.MustRegister(app, hooksConfig(testRT, testAssetsDir(), ""))
+	testRT.RegisterAccountAccess(app)
 	var err error
 	if err = app.Bootstrap(); err != nil {
 		t.Fatal(err)

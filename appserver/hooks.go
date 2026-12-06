@@ -1,52 +1,86 @@
 package appserver
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
-	"io"
-	"path/filepath"
-
-	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
-	"github.com/dop251/goja"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 )
 
-// hooksConfig loads pb_hooks and pb_migrations from appDir with the application's
-// bindings. typesDir receives PocketBase's types.d.ts; never the project.
-func hooksConfig(rt *Runtime, appDir, typesDir string) jsvm.Config {
-	return jsvm.Config{
-		HooksDir:      filepath.Join(appDir, "pb_hooks"),
-		MigrationsDir: filepath.Join(appDir, "pb_migrations"),
-		TypesDir:      typesDir,
-		HooksWatch:    false,
-		OnInit:        func(vm *goja.Runtime) { registerHookBindings(rt, vm) },
-	}
-}
+const (
+	accountAccessServeHookID    = "appserverAccountAccessServe"
+	accountAccessRequestHookID  = "appserverAccountAccessRequest"
+	accountAccessCreateHookID   = "appserverAccountAccessCreate"
+	accountAccessDeleteHookID   = "appserverAccountAccessDelete"
+	accountAccessRealtimeHookID = "appserverAccountAccessRealtime"
+)
 
-// registerHookBindings adds the HookGlobal object to every hook and migration
-// runtime. sha256 always comes from core; a product binding can never replace it.
-// Hooks must not start external processes (stock Windows has no sha256sum),
-// so anything they cannot do in JavaScript is provided here in Go.
-func registerHookBindings(rt *Runtime, vm *goja.Runtime) {
-	bindings := map[string]any{}
-	if rt.cfg.Hooks.Bindings != nil {
-		for name, value := range rt.cfg.Hooks.Bindings(vm) {
-			bindings[name] = value
-		}
-	}
-	// sha256(reader) streams the raw bytes of reader (for example a
-	// filesystem reader of an original) and returns the lowercase hex digest.
-	bindings["sha256"] = readerSHA256
-	vm.Set(rt.cfg.Identity.HookGlobal, bindings)
-}
+// RegisterAccountAccess attaches the server's native Go account access guards:
+//   - invalid or expired bearer tokens fail with 401 instead of becoming anonymous
+//   - single-account runtimes refuse a second account and any account deletion
+//   - several-account runtimes allow pruning unverified accounts but refuse deleting verified ones
+//   - realtime subscriptions require an authenticated client (PB_CONNECT aside)
+//
+// It is idempotent (fixed hook IDs) so ServeContext and test harnesses can both call it safely.
+func (rt *Runtime) RegisterAccountAccess(app core.App) {
+	app.OnServe().Bind(&hook.Handler[*core.ServeEvent]{
+		Id: accountAccessServeHookID,
+		Func: func(e *core.ServeEvent) error {
+			e.Router.Bind(&hook.Handler[*core.RequestEvent]{
+				Id:       accountAccessRequestHookID,
+				Priority: apis.DefaultLoadAuthTokenMiddlewarePriority + 1,
+				Func: func(re *core.RequestEvent) error {
+					if re.Auth == nil && re.Request.Header.Get("Authorization") != "" {
+						return re.UnauthorizedError("The session is invalid or expired.", nil)
+					}
+					return re.Next()
+				},
+			})
+			return e.Next()
+		},
+	})
 
-func readerSHA256(r io.Reader) (string, error) {
-	if r == nil {
-		return "", errors.New("sha256: no reader")
-	}
-	h := sha256.New()
-	if _, err := io.Copy(h, r); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	app.OnRecordCreate("users").Bind(&hook.Handler[*core.RecordEvent]{
+		Id: accountAccessCreateHookID,
+		Func: func(e *core.RecordEvent) error {
+			if rt.cfg.Policy.Accounts == AccountsSingle {
+				existing, err := e.App.FindRecordsByFilter("users", "id != ''", "", 1, 0)
+				if err != nil {
+					return err
+				}
+				if len(existing) > 0 {
+					return apis.NewBadRequestError(
+						"This project already has its account; "+rt.cfg.Identity.DisplayName+" has exactly one.",
+						nil,
+					)
+				}
+			}
+			return e.Next()
+		},
+	})
+
+	app.OnRecordDelete("users").Bind(&hook.Handler[*core.RecordEvent]{
+		Id: accountAccessDeleteHookID,
+		Func: func(e *core.RecordEvent) error {
+			if rt.cfg.Policy.Accounts == AccountsSingle {
+				return apis.NewForbiddenError("The project's account cannot be deleted.", nil)
+			}
+			if e.Record != nil && e.Record.Verified() {
+				return apis.NewForbiddenError("An account that has signed in cannot be deleted.", nil)
+			}
+			return e.Next()
+		},
+	})
+
+	app.OnRealtimeMessageSend().Bind(&hook.Handler[*core.RealtimeMessageEvent]{
+		Id: accountAccessRealtimeHookID,
+		Func: func(e *core.RealtimeMessageEvent) error {
+			if e.Message.Name == "PB_CONNECT" {
+				return e.Next()
+			}
+			if e.Client.Get("auth") == nil {
+				return nil
+			}
+			return e.Next()
+		},
+	})
 }

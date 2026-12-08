@@ -33,9 +33,10 @@ type localRoutes struct {
 	codes         codeStore
 	uiDev         string
 	listeners     *listenerSet
-	nameMu        sync.RWMutex
-	publicURL     string
-	mcp           bool
+	nameMu               sync.RWMutex
+	publicURL            string
+	additionalPublicURLs []string
+	mcp                  bool
 	hosted        bool
 	codeOnly      bool
 	identityLogin bool
@@ -119,6 +120,22 @@ func loopback(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func (l *localRoutes) matchesPublicHost(host string) bool {
+	if l.publicURL == "" {
+		return false
+	}
+	candidate := "https://" + strings.TrimSuffix(host, ":443")
+	if candidate == l.publicURL {
+		return true
+	}
+	for _, extra := range l.additionalPublicURLs {
+		if candidate == extra {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *localRoutes) allowedHost(host string) bool {
 	port := strings.TrimPrefix(l.p.URL(), "http://127.0.0.1")
 	return host == "127.0.0.1"+port || host == "localhost"+port
@@ -164,7 +181,7 @@ func (l *localRoutes) register(e *core.ServeEvent) error {
 		Id: "contextLocalHost", Priority: -99999,
 		Func: func(re *core.RequestEvent) error {
 			if publicRequest(re.Request) {
-				if l.publicURL == "" || ("https://"+re.Request.Host != l.publicURL && "https://"+strings.TrimSuffix(re.Request.Host, ":443") != l.publicURL) {
+				if !l.matchesPublicHost(re.Request.Host) {
 					return re.ForbiddenError("Unexpected host.", nil)
 				}
 				return re.Next()
@@ -205,6 +222,9 @@ func (l *localRoutes) register(e *core.ServeEvent) error {
 		}
 		if l.publicURL != "" {
 			info["publicURL"] = l.publicURL
+			if len(l.additionalPublicURLs) > 0 {
+				info["additionalPublicURLs"] = l.additionalPublicURLs
+			}
 			if l.mcp {
 				info["mcpURL"] = l.publicURL + "/mcp"
 			}

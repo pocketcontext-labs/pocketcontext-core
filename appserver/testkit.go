@@ -13,8 +13,9 @@ import (
 
 // TestServerOptions selects the real request path to compose for a test.
 type TestServerOptions struct {
-	Domain       string
-	Cache        string // private directory for OAuth state; required with MCPHandler
+	Domain            string
+	AdditionalDomains []string
+	Cache             string // private directory for OAuth state; required with MCPHandler
 	Hosted       bool
 	MCP          bool
 	HostedConfig *HostedConfig
@@ -53,6 +54,13 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 			return nil, err
 		}
 	}
+	if len(opts.AdditionalDomains) > 0 && !opts.Hosted {
+		return nil, errors.New("additional domains require a hosted test server")
+	}
+	additionalDomains, err := validateAdditionalDomains(opts.Domain, opts.AdditionalDomains)
+	if err != nil {
+		return nil, err
+	}
 	p := &Project{rt: rt, Cache: opts.Cache, Config: ProjectConfig{Port: rt.cfg.Identity.DefaultPort, Instance: "synthetic-test"}}
 	rt.RegisterAccountAccess(app)
 	if opts.Hosted {
@@ -65,6 +73,9 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 		return nil, err
 	}
 	local := &localRoutes{p: p, hosted: opts.Hosted, mcp: opts.MCP, publicURL: "https://" + opts.Domain, clock: opts.Clock}
+	for _, extra := range additionalDomains {
+		local.additionalPublicURLs = append(local.additionalPublicURLs, "https://"+extra)
+	}
 	local.codeOnly = opts.Hosted && opts.HostedConfig.SendSignInCode != nil
 	event := &core.ServeEvent{App: app, Router: router}
 	if opts.Hosted {
@@ -87,7 +98,7 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 	}
 	var oauth *mcpOAuth
 	if opts.MCPHandler != nil {
-		if oauth, err = newMCPOAuth(app, p, opts.Domain, opts.MCPHandler); err != nil {
+		if oauth, err = newMCPOAuth(app, p, opts.Domain, opts.MCPHandler, additionalDomains...); err != nil {
 			return nil, err
 		}
 		oauth.hosted = opts.Hosted
@@ -96,7 +107,7 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 	if opts.HostedConfig != nil && opts.HostedConfig.IdentityLogin != nil {
 		identityLoginPath = opts.HostedConfig.IdentityLoginPath
 	}
-	public := newPublicHandler(rt, app, opts.Domain, raw, publicHandlerOptions{hosted: opts.Hosted, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath}, oauth)
+	public := newPublicHandler(rt, app, opts.Domain, raw, publicHandlerOptions{hosted: opts.Hosted, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath, additionalDomains: additionalDomains}, oauth)
 	return &TestServer{rt: rt, project: p, local: local, router: raw, public: public}, nil
 }
 

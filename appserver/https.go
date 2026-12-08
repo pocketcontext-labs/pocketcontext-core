@@ -38,6 +38,45 @@ func ValidateHTTPSDomain(domain string) error {
 	return nil
 }
 
+const maxAdditionalDomains = 16
+
+// validateAdditionalDomains checks optional extra hosted domains: each must be
+// a valid lowercase ASCII DNS name distinct from primary and without duplicates.
+func validateAdditionalDomains(primary string, extras []string) ([]string, error) {
+	if len(extras) == 0 {
+		return nil, nil
+	}
+	if len(extras) > maxAdditionalDomains {
+		return nil, fmt.Errorf("at most %d additional domains are allowed", maxAdditionalDomains)
+	}
+	seen := map[string]bool{primary: true}
+	out := make([]string, 0, len(extras))
+	for _, d := range extras {
+		if err := ValidateHTTPSDomain(d); err != nil {
+			return nil, fmt.Errorf("additional domain %q: %w", d, err)
+		}
+		if seen[d] {
+			return nil, fmt.Errorf("duplicate or primary additional domain %q", d)
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func matchPublicDomain(host, primary string, additional []string) (string, bool) {
+	candidate := strings.TrimSuffix(host, ":443")
+	if candidate == primary {
+		return primary, true
+	}
+	for _, extra := range additional {
+		if candidate == extra {
+			return extra, true
+		}
+	}
+	return "", false
+}
+
 type publicContextKey struct{}
 type publicOriginContextKey struct{}
 
@@ -126,6 +165,7 @@ type publicHandlerOptions struct {
 	proxy             *HostedProxy
 	limiter           *publicAuthLimiter
 	identityLoginPath string
+	additionalDomains []string
 }
 
 func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handler, opts publicHandlerOptions, mcp *mcpOAuth) http.Handler {
@@ -161,7 +201,8 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if r.Host != domain && r.Host != domain+":443" {
+		matchedDomain, ok := matchPublicDomain(r.Host, domain, opts.additionalDomains)
+		if !ok {
 			http.Error(w, "Unexpected host.", http.StatusForbidden)
 			return
 		}
@@ -170,7 +211,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		if proxy != nil {
 			r.RemoteAddr = proxy.remoteAddr(r)
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+domain {
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+matchedDomain {
 			http.Error(w, "Unexpected origin.", http.StatusForbidden)
 			return
 		}
@@ -240,7 +281,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", keyHeader} {
 			r.Header.Del(name)
 		}
-		r = r.WithContext(context.WithValue(context.WithValue(r.Context(), publicContextKey{}, true), publicOriginContextKey{}, "https://"+domain))
+		r = r.WithContext(context.WithValue(context.WithValue(r.Context(), publicContextKey{}, true), publicOriginContextKey{}, "https://"+matchedDomain))
 		if isOAuth {
 			mcp.ServeHTTP(w, r)
 			return

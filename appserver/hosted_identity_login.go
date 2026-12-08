@@ -24,10 +24,11 @@ const identityLoginCookie = "__Host-context-identity-login"
 // Endpoints are trusted deployment configuration. Authorization and token
 // endpoints must belong to the configured issuer's origin.
 type HostedIdentityLogin struct {
-	Binding          HostedIdentityBinding
-	AuthorizationURL string
-	TokenURL         string
-	RedirectURL      string
+	Binding                HostedIdentityBinding
+	AuthorizationURL       string
+	TokenURL               string
+	RedirectURL            string
+	AdditionalRedirectURLs []string
 }
 
 // RegisterHostedIdentityLogin adds GET (begin) and POST (complete) on path.
@@ -56,6 +57,18 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 		return errors.New("invalid hosted identity login configuration")
 	}
 
+	callbacks := map[string]string{callback.Host: login.RedirectURL}
+	for _, extraRaw := range login.AdditionalRedirectURLs {
+		extra := identityHTTPSURL(extraRaw)
+		if extra == nil {
+			return errors.New("invalid hosted identity login configuration")
+		}
+		if _, exists := callbacks[extra.Host]; exists {
+			return errors.New("invalid hosted identity login configuration")
+		}
+		callbacks[extra.Host] = extraRaw
+	}
+
 	var macKey [32]byte
 	if _, err := rand.Read(macKey[:]); err != nil {
 		return err
@@ -67,7 +80,9 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 	}
 
 	e.Router.GET(path, func(re *core.RequestEvent) error {
-		if re.Request.Host != callback.Host {
+		host := strings.TrimSuffix(re.Request.Host, ":443")
+		redirectURL, ok := callbacks[host]
+		if !ok {
 			return re.ForbiddenError("Could not start sign-in.", nil)
 		}
 		state := identityRandom()
@@ -76,7 +91,7 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 		challenge := sha256.Sum256([]byte(verifier))
 		target := *authorize
 		target.RawQuery = url.Values{
-			"client_id": {login.Binding.Audience}, "redirect_uri": {login.RedirectURL},
+			"client_id": {login.Binding.Audience}, "redirect_uri": {redirectURL},
 			"response_type": {"code"}, "response_mode": {"fragment"}, "scope": {"openid"},
 			"state": {state}, "nonce": {nonce},
 			"code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])},
@@ -86,10 +101,11 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 		http.SetCookie(re.Response, identityCookie(payload+"."+signTransaction(payload), 300))
 		return re.Redirect(http.StatusSeeOther, target.String())
 	})
-	callbackOrigin := callback.Scheme + "://" + callback.Host
 	e.Router.POST(path, func(re *core.RequestEvent) error {
 		re.Response.Header().Set("Cache-Control", "no-store")
-		if re.Request.Host != callback.Host || re.Request.Header.Get("Origin") != callbackOrigin {
+		host := strings.TrimSuffix(re.Request.Host, ":443")
+		redirectURL, ok := callbacks[host]
+		if !ok || re.Request.Header.Get("Origin") != "https://"+host {
 			return re.ForbiddenError("Could not complete sign-in.", nil)
 		}
 		cookie, err := re.Request.Cookie(identityLoginCookie)
@@ -116,7 +132,7 @@ func (rt *Runtime) registerHostedIdentityLogin(e *core.ServeEvent, path string, 
 		http.SetCookie(re.Response, identityCookie("", -1))
 		fields := url.Values{
 			"grant_type": {"authorization_code"}, "client_id": {login.Binding.Audience},
-			"redirect_uri": {login.RedirectURL}, "code": {form.Code}, "code_verifier": {parts[2]},
+			"redirect_uri": {redirectURL}, "code": {form.Code}, "code_verifier": {parts[2]},
 		}
 		request, err := http.NewRequestWithContext(re.Request.Context(), http.MethodPost, token.String(), strings.NewReader(fields.Encode()))
 		if err != nil {

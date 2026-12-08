@@ -72,11 +72,12 @@ type oauthCode struct {
 	Expires                                    time.Time
 }
 type mcpOAuth struct {
-	rt           *Runtime
-	mu           sync.Mutex
-	app          core.App
-	origin, path string
-	state        oauthState
+	rt                *Runtime
+	mu                sync.Mutex
+	app               core.App
+	origin, path      string
+	additionalOrigins []string
+	state             oauthState
 	codes        map[string]oauthCode
 	now          func() time.Time
 	mcp          http.Handler
@@ -105,6 +106,20 @@ func (o *mcpOAuth) clock() time.Time {
 }
 func (o *mcpOAuth) resource() string { return o.origin + "/mcp" }
 
+func (o *mcpOAuth) requestOrigin(r *http.Request) string {
+	if origin, ok := PublicOrigin(r); ok {
+		if origin == o.origin {
+			return origin
+		}
+		for _, extra := range o.additionalOrigins {
+			if origin == extra {
+				return origin
+			}
+		}
+	}
+	return o.origin
+}
+
 // scope is the application's one scope; core has none of its own.
 func (o *mcpOAuth) scope() string { return o.rt.cfg.Policy.OAuthScope }
 
@@ -112,16 +127,30 @@ func (o *mcpOAuth) scope() string { return o.rt.cfg.Policy.OAuthScope }
 // resource still receive grants bound to that endpoint
 // through this instance's private OAuth state; explicit foreign resources fail.
 func (o *mcpOAuth) acceptsResource(values url.Values) bool {
-	resources, supplied := values["resource"]
-	return !supplied || len(resources) == 1 && resources[0] == o.resource()
+	return o.acceptsResourceFor(values, o.origin)
 }
 
-func newMCPOAuth(app core.App, p *Project, domain string, mcp http.Handler) (*mcpOAuth, error) {
+func (o *mcpOAuth) acceptsResourceFor(values url.Values, origin string) bool {
+	resources, supplied := values["resource"]
+	if !supplied {
+		return true
+	}
+	if len(resources) != 1 {
+		return false
+	}
+	return resources[0] == origin+"/mcp" || resources[0] == o.resource()
+}
+
+func newMCPOAuth(app core.App, p *Project, domain string, mcp http.Handler, additionalDomains ...string) (*mcpOAuth, error) {
 	exceptions, err := parseOAuthRedirectExceptions(p.rt.cfg.Identity.EnvPrefix+"_MCP_REDIRECT_EXCEPTIONS", os.Getenv(p.rt.cfg.Identity.EnvPrefix+"_MCP_REDIRECT_EXCEPTIONS"))
 	if err != nil {
 		return nil, err
 	}
-	o := &mcpOAuth{rt: p.rt, app: app, origin: "https://" + domain, codes: map[string]oauthCode{}, mcp: mcp, redirectExceptions: exceptions}
+	var extraOrigins []string
+	for _, extra := range additionalDomains {
+		extraOrigins = append(extraOrigins, "https://"+extra)
+	}
+	o := &mcpOAuth{rt: p.rt, app: app, origin: "https://" + domain, additionalOrigins: extraOrigins, codes: map[string]oauthCode{}, mcp: mcp, redirectExceptions: exceptions}
 	o.path = filepath.Join(p.Cache, "mcp-oauth-"+oauthHash(o.origin)[:16]+".json")
 	o.state = oauthState{Version: 1, Origin: o.origin, Instance: p.Config.Instance, Clients: map[string]oauthClient{}, Grants: map[string]oauthGrant{}, Access: map[string]oauthAccess{}, UsedRefresh: map[string]oauthAccess{}}
 	if st, err := os.Lstat(o.path); err == nil {
@@ -472,11 +501,12 @@ func (o *mcpOAuth) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	reqOrigin := o.requestOrigin(r)
 	switch r.URL.Path {
 	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
-		oauthJSON(w, 200, map[string]any{"resource": o.resource(), "authorization_servers": []string{o.origin}, "scopes_supported": []string{o.scope()}, "bearer_methods_supported": []string{"header"}, "resource_name": o.rt.cfg.Text.OAuthResourceName})
+		oauthJSON(w, 200, map[string]any{"resource": reqOrigin + "/mcp", "authorization_servers": []string{reqOrigin}, "scopes_supported": []string{o.scope()}, "bearer_methods_supported": []string{"header"}, "resource_name": o.rt.cfg.Text.OAuthResourceName})
 	case "/.well-known/oauth-authorization-server":
-		oauthJSON(w, 200, map[string]any{"issuer": o.origin, "authorization_endpoint": o.origin + "/oauth/authorize", "token_endpoint": o.origin + "/oauth/token", "registration_endpoint": o.origin + "/oauth/register", "revocation_endpoint": o.origin + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic", "client_secret_post"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{o.scope()}})
+		oauthJSON(w, 200, map[string]any{"issuer": reqOrigin, "authorization_endpoint": reqOrigin + "/oauth/authorize", "token_endpoint": reqOrigin + "/oauth/token", "registration_endpoint": reqOrigin + "/oauth/register", "revocation_endpoint": reqOrigin + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic", "client_secret_post"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{o.scope()}})
 	case "/oauth/register":
 		o.register(w, r)
 	case "/oauth/authorize":
@@ -560,7 +590,7 @@ func (o *mcpOAuth) register(w http.ResponseWriter, r *http.Request) {
 	setOAuthOutcome(w, "registration_complete", "success")
 	oauthJSON(w, 201, response)
 }
-func (o *mcpOAuth) authRequest(q url.Values) (oauthClient, error) {
+func (o *mcpOAuth) authRequest(q url.Values, reqOrigin string) (oauthClient, error) {
 	for _, key := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "resource", "scope", "state"} {
 		if len(q[key]) > 1 {
 			return oauthClient{}, errors.New("duplicate authorization parameter")
@@ -586,7 +616,7 @@ func (o *mcpOAuth) authRequest(q url.Values) (oauthClient, error) {
 	if q.Get("response_type") != "code" {
 		return c, errors.New("response_type must be code")
 	}
-	if !o.acceptsResource(q) {
+	if !o.acceptsResourceFor(q, reqOrigin) {
 		return c, errors.New("resource must be this MCP endpoint")
 	}
 	if q.Get("code_challenge_method") != "S256" {
@@ -615,7 +645,7 @@ func (o *mcpOAuth) reader(r *http.Request) (*core.Record, error) {
 func (o *mcpOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	c, err := o.authRequest(r.URL.Query())
+	c, err := o.authRequest(r.URL.Query(), o.requestOrigin(r))
 	if err != nil {
 		oauthError(w, 400, "invalid_request", err.Error())
 		return
@@ -740,7 +770,7 @@ func (o *mcpOAuth) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_scope", "Scope is not supported.")
 		return
 	}
-	if !o.acceptsResource(f) {
+	if !o.acceptsResourceFor(f, o.requestOrigin(r)) {
 		oauthError(w, 400, "invalid_target", "The resource must be this MCP endpoint.")
 		return
 	}
@@ -1012,7 +1042,7 @@ func (o *mcpOAuth) access(w http.ResponseWriter, r *http.Request) {
 		} else {
 			setOAuthOutcome(w, "invalid_token", "rejected")
 		}
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp", scope="%s"`, o.origin, o.scope()))
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp", scope="%s"`, o.requestOrigin(r), o.scope()))
 		oauthError(w, 401, "invalid_token", "Connect and authorize "+o.rt.cfg.Identity.DisplayName+" first.")
 		return
 	}

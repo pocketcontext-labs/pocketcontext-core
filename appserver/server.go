@@ -31,9 +31,13 @@ type ServeOptions struct {
 	DevHTTPAddress string
 	Headless       bool
 	TCPOnly        bool
-	Port           int
-	HTTPSDomain    string
-	ACMEEmail      string
+	Port              int
+	HTTPSDomain       string
+	// AdditionalDomains lists optional extra HTTPS hostnames served alongside
+	// HTTPSDomain in hosted mode behind a TLS-terminating proxy (e.g. custom
+	// domains). Each entry must pass ValidateHTTPSDomain and be distinct.
+	AdditionalDomains []string
+	ACMEEmail         string
 	MCP            bool
 	Hosted         bool
 	HostedInit     bool
@@ -108,10 +112,18 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 	if opts.MCP && (opts.HTTPSDomain == "" || opts.MCPHandler == nil) {
 		return errors.New("MCP requires --domain and the MCP protocol adapter")
 	}
+	if len(opts.AdditionalDomains) > 0 && !opts.Hosted {
+		return errors.New("additional domains require hosted mode")
+	}
 	if opts.HTTPSDomain != "" {
 		if err := ValidateHTTPSDomain(opts.HTTPSDomain); err != nil {
 			return err
 		}
+		extra, err := validateAdditionalDomains(opts.HTTPSDomain, opts.AdditionalDomains)
+		if err != nil {
+			return err
+		}
+		opts.AdditionalDomains = extra
 		if !opts.Headless || (opts.UIDev != "" && !opts.PublicUIDev) || opts.TCPOnly || opts.Port != 0 {
 			return errors.New("public HTTPS requires headless mode without TCP-only or port overrides; UI development requires --public-ui-dev")
 		}
@@ -162,7 +174,7 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 		var err error
 		devUI, err = newUIDevProxy(opts.UIDev, p)
 		if err == nil && opts.PublicUIDev {
-			devUI.allowPublic(opts.HTTPSDomain)
+			devUI.allowPublic(opts.HTTPSDomain, opts.AdditionalDomains...)
 		}
 		if err != nil {
 			return err

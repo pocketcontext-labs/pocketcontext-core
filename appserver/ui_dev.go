@@ -17,10 +17,11 @@ import (
 // uiDevProxy serves only the reader through a separately managed Vite process.
 // Application APIs, login links and protected files always stay on the application.
 type uiDevProxy struct {
-	proxy        *httputil.ReverseProxy
-	local        *localRoutes
-	csp          string
-	publicDomain string
+	proxy                   *httputil.ReverseProxy
+	local                   *localRoutes
+	csp                     string
+	publicDomain            string
+	additionalPublicDomains []string
 }
 
 func newUIDevProxy(raw string, p *Project) (*uiDevProxy, error) {
@@ -97,10 +98,11 @@ func (d *uiDevProxy) register(e *core.ServeEvent) {
 		// development sources or the WebSocket under an unexpected Host.
 		expectedOrigin := "http://" + r.Host
 		if publicRequest(r) {
-			if d.publicDomain == "" || (r.Host != d.publicDomain && r.Host != d.publicDomain+":443") {
+			matched, ok := matchPublicDomain(r.Host, d.publicDomain, d.additionalPublicDomains)
+			if d.publicDomain == "" || !ok {
 				return re.ForbiddenError("Unexpected public UI host.", nil)
 			}
-			expectedOrigin = "https://" + d.publicDomain
+			expectedOrigin = "https://" + matched
 		} else if !d.local.allowedHost(r.Host) {
 			return re.ForbiddenError("Unexpected host.", nil)
 		}
@@ -151,9 +153,14 @@ func ValidateDevHTTPAddress(address string) error {
 	return nil
 }
 
-func (d *uiDevProxy) allowPublic(domain string) {
+func (d *uiDevProxy) allowPublic(domain string, additional ...string) {
 	d.publicDomain = domain
-	d.csp = strings.Replace(d.csp, fmt.Sprintf("ws://127.0.0.1:%d ws://localhost:%d", d.local.p.Config.Port, d.local.p.Config.Port), "wss://"+domain, 1)
+	d.additionalPublicDomains = append([]string(nil), additional...)
+	ws := []string{"wss://" + domain}
+	for _, extra := range additional {
+		ws = append(ws, "wss://"+extra)
+	}
+	d.csp = strings.Replace(d.csp, fmt.Sprintf("ws://127.0.0.1:%d ws://localhost:%d", d.local.p.Config.Port, d.local.p.Config.Port), strings.Join(ws, " "), 1)
 }
 
 func uiDevRoute(method, p string) bool {

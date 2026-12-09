@@ -203,6 +203,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		}
 		matchedDomain, ok := matchPublicDomain(r.Host, domain, opts.additionalDomains)
 		if !ok {
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Unexpected host.", http.StatusForbidden)
 			return
 		}
@@ -212,6 +213,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 			r.RemoteAddr = proxy.remoteAddr(r)
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+matchedDomain {
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Unexpected origin.", http.StatusForbidden)
 			return
 		}
@@ -219,6 +221,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		// router canonicalization to agree with this security boundary.
 		escaped := strings.ToLower(r.URL.EscapedPath())
 		if r.URL.Path != path.Clean(r.URL.Path) || strings.Contains(r.URL.Path, "\\") || strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
+			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
@@ -226,11 +229,13 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		isOTP := hosted && r.Method == http.MethodPost && (r.URL.Path == "/api/collections/users/request-otp" || r.URL.Path == "/api/collections/users/auth-with-otp" || r.URL.Path == OTPCodePath)
 		isIdentityLogin := hosted && opts.identityLoginPath != "" && r.URL.Path == opts.identityLoginPath && (r.Method == http.MethodGet || r.Method == http.MethodPost)
 		if hosted && (r.URL.Path == "/api/collections/users/auth-with-password" || r.URL.Path == "/api/bundle/redeem" || strings.HasPrefix(r.URL.Path, "/bundle/login")) {
+			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
 		// The product policy is the only public allowlist; an unset route denies everything.
 		if !isOAuth && !isOTP && (route == nil || !route(r.Method, r.URL.Path)) && !(uiDev && uiDevRoute(r.Method, r.URL.Path)) {
+			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
@@ -295,6 +300,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 func publicHTTPHandler(domain string, challenge func(http.Handler) http.Handler) http.Handler {
 	redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Use HTTPS.", http.StatusBadRequest)
 			return
 		}
@@ -303,6 +309,7 @@ func publicHTTPHandler(domain string, challenge func(http.Handler) http.Handler)
 	handler := challenge(redirect)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != domain && r.Host != domain+":80" {
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Unexpected host.", http.StatusForbidden)
 			return
 		}

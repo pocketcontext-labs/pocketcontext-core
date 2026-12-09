@@ -300,7 +300,7 @@ func TestEmbeddedReaderKeepsProductionPolicy(t *testing.T) {
 		{"/", "synthetic reader", "no-store", 200},
 		{"/assets/index-test.js", "synthetic asset", "public, max-age=31536000, immutable", 200},
 		{"/assets/logo-test.svg", "<svg", "public, max-age=31536000, immutable", 200},
-		{"/assets/private.txt", "", "", 404},
+		{"/assets/private.txt", "", "no-store", 404},
 		{"/src/main.tsx", "", "", 404},
 		{"/@vite/client", "", "", 404},
 		{"/__ui_hmr", "", "", 404},

@@ -36,6 +36,7 @@ type localRoutes struct {
 	nameMu               sync.RWMutex
 	publicURL            string
 	additionalPublicURLs []string
+	publicOnlyURLs       []string
 	mcp                  bool
 	hosted        bool
 	codeOnly      bool
@@ -133,6 +134,11 @@ func (l *localRoutes) matchesPublicHost(host string) bool {
 			return true
 		}
 	}
+	for _, extra := range l.publicOnlyURLs {
+		if candidate == extra {
+			return true
+		}
+	}
 	return false
 }
 
@@ -224,6 +230,9 @@ func (l *localRoutes) register(e *core.ServeEvent) error {
 			info["publicURL"] = l.publicURL
 			if len(l.additionalPublicURLs) > 0 {
 				info["additionalPublicURLs"] = l.additionalPublicURLs
+			}
+			if len(l.publicOnlyURLs) > 0 {
+				info["publicOnlyURLs"] = l.publicOnlyURLs
 			}
 			if l.mcp {
 				info["mcpURL"] = l.publicURL + "/mcp"

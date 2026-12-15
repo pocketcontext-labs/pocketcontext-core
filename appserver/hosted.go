@@ -290,7 +290,7 @@ func startHostedHTTP(ctx context.Context, app core.App, p *Project, opts ServeOp
 	if opts.HostedConfig != nil && opts.HostedConfig.IdentityLogin != nil {
 		identityLoginPath = opts.HostedConfig.IdentityLoginPath
 	}
-	public := newPublicHandler(p.rt, app, opts.HTTPSDomain, handler, publicHandlerOptions{hosted: true, uiDev: opts.PublicUIDev, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath, additionalDomains: opts.AdditionalDomains}, oauth)
+	public := newPublicHandler(p.rt, app, opts.HTTPSDomain, handler, publicHandlerOptions{hosted: true, uiDev: opts.PublicUIDev, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath, additionalDomains: opts.AdditionalDomains, publicOnlyDomains: opts.PublicOnlyDomains}, oauth)
 	server := &http.Server{Handler: public, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, WriteTimeout: 5 * time.Minute, IdleTimeout: hostedIdleTimeout, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	s := &publicServers{http: server, plainListener: ln}
 	go func() { failures <- server.Serve(ln) }()

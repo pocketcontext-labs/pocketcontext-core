@@ -77,6 +77,11 @@ func serveHTTPContext(parent context.Context, app core.App, p *Project, opts Ser
 			local.additionalPublicURLs = append(local.additionalPublicURLs, u)
 			origins = append(origins, u)
 		}
+		for _, extra := range opts.PublicOnlyDomains {
+			u := "https://" + extra
+			local.publicOnlyURLs = append(local.publicOnlyURLs, u)
+			origins = append(origins, u)
+		}
 	}
 	router.Bind(apis.CORS(apis.CORSConfig{
 		AllowOrigins: origins,

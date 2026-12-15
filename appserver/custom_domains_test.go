@@ -192,3 +192,272 @@ func TestHostedIdentityLoginSupportsAdditionalRedirectURLs(t *testing.T) {
 		t.Fatalf("cross-origin complete = %d, want 403", w.Code)
 	}
 }
+
+func assertNeutralNotFoundNoBrand(t *testing.T, label string, w *httptest.ResponseRecorder, forbidden ...string) {
+	t.Helper()
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("%s: status = %d, want 404 (body=%q)", label, w.Code, w.Body.String())
+	}
+	if auth := w.Header().Get("WWW-Authenticate"); auth != "" {
+		t.Fatalf("%s: unexpected WWW-Authenticate header %q", label, auth)
+	}
+	bodyLower := strings.ToLower(w.Body.String())
+	for _, token := range forbidden {
+		needle := strings.ToLower(token)
+		if strings.Contains(bodyLower, needle) {
+			t.Fatalf("%s: response body leaked %q: %q", label, token, w.Body.String())
+		}
+		for k, vals := range w.Header() {
+			if strings.Contains(strings.ToLower(k), needle) {
+				t.Fatalf("%s: response header name leaked %q: %q", label, token, k)
+			}
+			for _, v := range vals {
+				if strings.Contains(strings.ToLower(v), needle) {
+					t.Fatalf("%s: response header %s leaked %q: %q", label, k, token, v)
+				}
+			}
+		}
+	}
+}
+
+func TestHostedPublicOnlyDomainsIsolation(t *testing.T) {
+	a := newTestApp(t)
+	primary := "app.example.test"
+	publicOnly := "site.customer.test"
+	identityPath := "/api/fixture/identity-login"
+
+	cfg := fixtureConfig(func(method, p string) bool {
+		if p == identityPath {
+			return method == http.MethodGet || method == http.MethodPost
+		}
+		if (method == http.MethodGet || method == http.MethodHead) && p == "/public-page" {
+			return true
+		}
+		return fixturePublicRoute(method, p)
+	})
+	cfg.Hooks.Routes = func(e *core.ServeEvent) error {
+		e.Router.GET("/public-page", func(re *core.RequestEvent) error {
+			origin, _ := PublicOrigin(re.Request)
+			return re.String(http.StatusOK, "PUBLIC_OK:"+origin)
+		})
+		return nil
+	}
+	rt, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostedCfg := syntheticHostedConfig()
+	hostedCfg.OwnerEmail = a.user.Email()
+	hostedCfg.IdentityLoginPath = identityPath
+	hostedCfg.IdentityLogin = &HostedIdentityLogin{
+		Binding: HostedIdentityBinding{
+			Issuer: "https://issuer.example", Audience: "guest-a", Subject: "owner-a",
+			Keys: map[string]*rsa.PublicKey{"active": {}},
+		},
+		AuthorizationURL: "https://issuer.example/oidc/authorize",
+		TokenURL:         "https://issuer.example/oidc/token",
+		RedirectURL:      "https://" + primary + "/",
+	}
+
+	mcpEcho := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	ts, err := rt.NewTestServer(a.app, TestServerOptions{
+		Domain:            primary,
+		PublicOnlyDomains: []string{publicOnly},
+		Cache:             t.TempDir(),
+		Hosted:            true,
+		MCP:               true,
+		HostedConfig:      hostedCfg,
+		MCPHandler:        mcpEcho,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Public-only custom domain serves allowed public routes and /up.
+	for _, host := range []string{publicOnly, publicOnly + ":443"} {
+		req := httptest.NewRequest(http.MethodGet, "https://"+host+"/public-page", nil)
+		req.Header.Set("Origin", "https://"+publicOnly)
+		w := httptest.NewRecorder()
+		ts.Public().ServeHTTP(w, req)
+		if w.Code != http.StatusOK || w.Body.String() != "PUBLIC_OK:https://"+publicOnly {
+			t.Fatalf("host %s /public-page: %d %q", host, w.Code, w.Body.String())
+		}
+	}
+	upW := httptest.NewRecorder()
+	ts.Public().ServeHTTP(upW, httptest.NewRequest(http.MethodGet, "https://"+publicOnly+"/up", nil))
+	if upW.Code != http.StatusOK {
+		t.Fatalf("custom domain /up = %d, want 200", upW.Code)
+	}
+
+	// Cross-origin requests in either direction are rejected.
+	for _, tc := range []struct{ host, origin string }{
+		{publicOnly, "https://" + primary},
+		{primary, "https://" + publicOnly},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://"+tc.host+"/public-page", nil)
+		req.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		ts.Public().ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("cross origin %s<-%s = %d, want 403", tc.host, tc.origin, w.Code)
+		}
+	}
+
+	// All core MCP/OAuth/bundle/auth/maintenance surfaces return neutral 404 on the public-only domain.
+	blocked := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/mcp", ""},
+		{http.MethodPost, "/mcp", "{}"},
+		{http.MethodDelete, "/mcp", ""},
+		{http.MethodGet, "/.well-known/oauth-protected-resource", ""},
+		{http.MethodGet, "/.well-known/oauth-protected-resource/mcp", ""},
+		{http.MethodGet, "/.well-known/oauth-authorization-server", ""},
+		{http.MethodGet, "/oauth/authorize", ""},
+		{http.MethodPost, "/oauth/authorize", ""},
+		{http.MethodPost, "/oauth/register", `{"redirect_uris":["https://client.example/cb"]}`},
+		{http.MethodPost, "/oauth/token", ""},
+		{http.MethodPost, "/oauth/revoke", ""},
+		{http.MethodGet, "/oauth/connections", ""},
+		{http.MethodGet, "/oauth/app.js", ""},
+		{http.MethodGet, "/bundle", ""},
+		{http.MethodGet, "/bundle/", ""},
+		{http.MethodGet, "/bundle/login", ""},
+		{http.MethodGet, "/bundle/login.js", ""},
+		{http.MethodGet, "/api/bundle/auth-mode", ""},
+		{http.MethodGet, "/api/bundle/instance", ""},
+		{http.MethodPost, "/api/bundle/redeem", `{"code":"abc"}`},
+		{http.MethodGet, "/api/context/maintenance", ""},
+		{http.MethodPut, "/api/context/maintenance", `{"readOnly":true,"expectedGeneration":0}`},
+		{http.MethodGet, identityPath, ""},
+		{http.MethodPost, identityPath, `{"code":"x","state":"y"}`},
+		{http.MethodPost, "/api/collections/users/request-otp", `{"email":"owner@example.test"}`},
+		{http.MethodPost, "/api/collections/users/auth-with-otp", `{"otpId":"x","password":"y"}`},
+		{http.MethodPost, OTPCodePath, `{"otpId":"x","code":"123456"}`},
+		{http.MethodPost, "/api/collections/users/auth-refresh", ""},
+	}
+	forbiddenTokens := []string{"PocketContext", "Fixture memory", "Fixture", "oauth", "invalid_token"}
+	for _, tc := range blocked {
+		req := httptest.NewRequest(tc.method, "https://"+publicOnly+tc.path, strings.NewReader(tc.body))
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		ts.Public().ServeHTTP(w, req)
+		assertNeutralNotFoundNoBrand(t, tc.method+" "+tc.path+" on "+publicOnly, w, forbiddenTokens...)
+	}
+
+	// Hammering blocked OTP/identity paths on the public-only domain must NOT exhaust rate limiters on primary.
+	for range 20 {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "https://"+publicOnly+"/api/collections/users/request-otp", strings.NewReader(`{"email":"owner@example.test"}`))
+		req.RemoteAddr = "203.0.113.9:1234"
+		ts.Public().ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("repeated request-otp on public-only = %d, want 404", w.Code)
+		}
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "https://"+publicOnly+identityPath, nil)
+		req.RemoteAddr = "203.0.113.9:1234"
+		ts.Public().ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("repeated identity login on public-only = %d, want 404", w.Code)
+		}
+	}
+
+	// Primary domain keeps full OAuth, MCP, auth-mode, and identity login working normally.
+	w := httptest.NewRecorder()
+	ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+primary+"/.well-known/oauth-protected-resource/mcp", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("primary protected-resource = %d %s", w.Code, w.Body.String())
+	}
+	var pr struct {
+		Resource             string   `json:"resource"`
+		AuthorizationServers []string `json:"authorization_servers"`
+		ResourceName         string   `json:"resource_name"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.Resource != "https://"+primary+"/mcp" || len(pr.AuthorizationServers) != 1 || pr.AuthorizationServers[0] != "https://"+primary || pr.ResourceName != "Fixture memory" {
+		t.Fatalf("unexpected primary metadata: %+v", pr)
+	}
+
+	w = httptest.NewRecorder()
+	ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+primary+"/.well-known/oauth-authorization-server", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"issuer":"https://`+primary+`"`) {
+		t.Fatalf("primary auth-server metadata = %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+primary+"/oauth/authorize", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("primary /oauth/authorize = %d, want 400", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "https://"+primary+"/mcp", strings.NewReader("{}")))
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Header().Get("WWW-Authenticate"), "https://"+primary+"/.well-known/oauth-protected-resource/mcp") {
+		t.Fatalf("primary /mcp = %d hdr=%q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+
+	w = httptest.NewRecorder()
+	ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+primary+"/api/bundle/auth-mode", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("primary auth-mode = %d %s", w.Code, w.Body.String())
+	}
+
+	idReq := httptest.NewRequest(http.MethodGet, "https://"+primary+identityPath, nil)
+	idReq.RemoteAddr = "203.0.113.9:1234"
+	w = httptest.NewRecorder()
+	ts.Public().ServeHTTP(w, idReq)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("primary identity login = %d, want 303", w.Code)
+	}
+
+	// Local instance endpoint reports publicOnlyURLs separately from additionalPublicURLs.
+	instW := httptest.NewRecorder()
+	ts.Router().ServeHTTP(instW, httptest.NewRequest(http.MethodGet, ts.Project().URL()+"/api/bundle/instance", nil))
+	if instW.Code != http.StatusOK {
+		t.Fatalf("instance: %d %s", instW.Code, instW.Body.String())
+	}
+	var inst struct {
+		PublicURL            string   `json:"publicURL"`
+		AdditionalPublicURLs []string `json:"additionalPublicURLs"`
+		PublicOnlyURLs       []string `json:"publicOnlyURLs"`
+	}
+	if err := json.Unmarshal(instW.Body.Bytes(), &inst); err != nil {
+		t.Fatal(err)
+	}
+	if inst.PublicURL != "https://"+primary || len(inst.AdditionalPublicURLs) != 0 || len(inst.PublicOnlyURLs) != 1 || inst.PublicOnlyURLs[0] != "https://"+publicOnly {
+		t.Fatalf("unexpected instance info: %+v", inst)
+	}
+}
+
+func TestValidatePublicOnlyDomainsRefusals(t *testing.T) {
+	if _, _, err := validateHostedDomains("app.example.test", nil, []string{"app.example.test"}); err == nil {
+		t.Fatal("expected primary duplicate in public-only domains to fail")
+	}
+	if _, _, err := validateHostedDomains("app.example.test", []string{"shared.test"}, []string{"shared.test"}); err == nil {
+		t.Fatal("expected overlap between additional and public-only domains to fail")
+	}
+	if _, _, err := validateHostedDomains("app.example.test", nil, []string{"a.test", "a.test"}); err == nil {
+		t.Fatal("expected duplicate public-only domain to fail")
+	}
+	if _, _, err := validateHostedDomains("app.example.test", nil, []string{"UPPER.test"}); err == nil {
+		t.Fatal("expected uppercase public-only domain to fail")
+	}
+	a := newTestApp(t)
+	if _, err := testRT.NewTestServer(a.app, TestServerOptions{
+		Domain:            "app.example.test",
+		PublicOnlyDomains: []string{"custom.example.test"},
+		Hosted:            false,
+	}); err == nil {
+		t.Fatal("expected non-hosted public-only domains to be refused")
+	}
+}

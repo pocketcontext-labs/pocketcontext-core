@@ -37,6 +37,14 @@ type ServeOptions struct {
 	// HTTPSDomain in hosted mode behind a TLS-terminating proxy (e.g. custom
 	// domains). Each entry must pass ValidateHTTPSDomain and be distinct.
 	AdditionalDomains []string
+	// PublicOnlyDomains lists optional extra hosted HTTPS hostnames accepted by
+	// the Host/Origin allowlist for public-facing content only. Unlike
+	// AdditionalDomains, core disables MCP, OAuth discovery and endpoints,
+	// /bundle/*, /api/bundle/*, /api/context/maintenance, user auth endpoints,
+	// hosted identity login, and public UI dev routes on these hosts (returning
+	// neutral 404). Each entry must pass ValidateHTTPSDomain and be distinct
+	// from HTTPSDomain and AdditionalDomains. Hosted only.
+	PublicOnlyDomains []string
 	ACMEEmail         string
 	MCP            bool
 	Hosted         bool
@@ -115,15 +123,19 @@ func ServeContext(parent context.Context, p *Project, opts ServeOptions) (result
 	if len(opts.AdditionalDomains) > 0 && !opts.Hosted {
 		return errors.New("additional domains require hosted mode")
 	}
+	if len(opts.PublicOnlyDomains) > 0 && !opts.Hosted {
+		return errors.New("public-only domains require hosted mode")
+	}
 	if opts.HTTPSDomain != "" {
 		if err := ValidateHTTPSDomain(opts.HTTPSDomain); err != nil {
 			return err
 		}
-		extra, err := validateAdditionalDomains(opts.HTTPSDomain, opts.AdditionalDomains)
+		extra, publicOnly, err := validateHostedDomains(opts.HTTPSDomain, opts.AdditionalDomains, opts.PublicOnlyDomains)
 		if err != nil {
 			return err
 		}
 		opts.AdditionalDomains = extra
+		opts.PublicOnlyDomains = publicOnly
 		if !opts.Headless || (opts.UIDev != "" && !opts.PublicUIDev) || opts.TCPOnly || opts.Port != 0 {
 			return errors.New("public HTTPS requires headless mode without TCP-only or port overrides; UI development requires --public-ui-dev")
 		}

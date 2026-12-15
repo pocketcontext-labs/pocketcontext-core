@@ -15,6 +15,7 @@ import (
 type TestServerOptions struct {
 	Domain            string
 	AdditionalDomains []string
+	PublicOnlyDomains []string
 	Cache             string // private directory for OAuth state; required with MCPHandler
 	Hosted       bool
 	MCP          bool
@@ -57,7 +58,10 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 	if len(opts.AdditionalDomains) > 0 && !opts.Hosted {
 		return nil, errors.New("additional domains require a hosted test server")
 	}
-	additionalDomains, err := validateAdditionalDomains(opts.Domain, opts.AdditionalDomains)
+	if len(opts.PublicOnlyDomains) > 0 && !opts.Hosted {
+		return nil, errors.New("public-only domains require a hosted test server")
+	}
+	additionalDomains, publicOnlyDomains, err := validateHostedDomains(opts.Domain, opts.AdditionalDomains, opts.PublicOnlyDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +79,9 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 	local := &localRoutes{p: p, hosted: opts.Hosted, mcp: opts.MCP, publicURL: "https://" + opts.Domain, clock: opts.Clock}
 	for _, extra := range additionalDomains {
 		local.additionalPublicURLs = append(local.additionalPublicURLs, "https://"+extra)
+	}
+	for _, extra := range publicOnlyDomains {
+		local.publicOnlyURLs = append(local.publicOnlyURLs, "https://"+extra)
 	}
 	local.codeOnly = opts.Hosted && opts.HostedConfig.SendSignInCode != nil
 	event := &core.ServeEvent{App: app, Router: router}
@@ -107,7 +114,7 @@ func (rt *Runtime) NewTestServer(app core.App, opts TestServerOptions) (*TestSer
 	if opts.HostedConfig != nil && opts.HostedConfig.IdentityLogin != nil {
 		identityLoginPath = opts.HostedConfig.IdentityLoginPath
 	}
-	public := newPublicHandler(rt, app, opts.Domain, raw, publicHandlerOptions{hosted: opts.Hosted, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath, additionalDomains: additionalDomains}, oauth)
+	public := newPublicHandler(rt, app, opts.Domain, raw, publicHandlerOptions{hosted: opts.Hosted, proxy: opts.HostedProxy, identityLoginPath: identityLoginPath, additionalDomains: additionalDomains, publicOnlyDomains: publicOnlyDomains}, oauth)
 	return &TestServer{rt: rt, project: p, local: local, router: raw, public: public}, nil
 }
 

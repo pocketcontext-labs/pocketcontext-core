@@ -43,25 +43,50 @@ const maxAdditionalDomains = 16
 // validateAdditionalDomains checks optional extra hosted domains: each must be
 // a valid lowercase ASCII DNS name distinct from primary and without duplicates.
 func validateAdditionalDomains(primary string, extras []string) ([]string, error) {
-	if len(extras) == 0 {
-		return nil, nil
+	additional, _, err := validateHostedDomains(primary, extras, nil)
+	return additional, err
+}
+
+// validateHostedDomains checks optional full-app and public-only hosted domains:
+// each must be a valid lowercase ASCII DNS name, distinct from primary and from
+// every other configured domain, within maxAdditionalDomains in total.
+func validateHostedDomains(primary string, additional, publicOnly []string) ([]string, []string, error) {
+	if len(additional) == 0 && len(publicOnly) == 0 {
+		return nil, nil, nil
 	}
-	if len(extras) > maxAdditionalDomains {
-		return nil, fmt.Errorf("at most %d additional domains are allowed", maxAdditionalDomains)
+	if len(additional)+len(publicOnly) > maxAdditionalDomains {
+		return nil, nil, fmt.Errorf("at most %d additional domains are allowed", maxAdditionalDomains)
 	}
 	seen := map[string]bool{primary: true}
-	out := make([]string, 0, len(extras))
-	for _, d := range extras {
-		if err := ValidateHTTPSDomain(d); err != nil {
-			return nil, fmt.Errorf("additional domain %q: %w", d, err)
+	var outAdditional []string
+	if len(additional) > 0 {
+		outAdditional = make([]string, 0, len(additional))
+		for _, d := range additional {
+			if err := ValidateHTTPSDomain(d); err != nil {
+				return nil, nil, fmt.Errorf("additional domain %q: %w", d, err)
+			}
+			if seen[d] {
+				return nil, nil, fmt.Errorf("duplicate or primary additional domain %q", d)
+			}
+			seen[d] = true
+			outAdditional = append(outAdditional, d)
 		}
-		if seen[d] {
-			return nil, fmt.Errorf("duplicate or primary additional domain %q", d)
-		}
-		seen[d] = true
-		out = append(out, d)
 	}
-	return out, nil
+	var outPublicOnly []string
+	if len(publicOnly) > 0 {
+		outPublicOnly = make([]string, 0, len(publicOnly))
+		for _, d := range publicOnly {
+			if err := ValidateHTTPSDomain(d); err != nil {
+				return nil, nil, fmt.Errorf("public-only domain %q: %w", d, err)
+			}
+			if seen[d] {
+				return nil, nil, fmt.Errorf("duplicate or conflicting public-only domain %q", d)
+			}
+			seen[d] = true
+			outPublicOnly = append(outPublicOnly, d)
+		}
+	}
+	return outAdditional, outPublicOnly, nil
 }
 
 func matchPublicDomain(host, primary string, additional []string) (string, bool) {
@@ -75,6 +100,38 @@ func matchPublicDomain(host, primary string, additional []string) (string, bool)
 		}
 	}
 	return "", false
+}
+
+func matchHostedPublicDomain(host, primary string, additional, publicOnly []string) (string, bool, bool) {
+	if matched, ok := matchPublicDomain(host, primary, additional); ok {
+		return matched, false, true
+	}
+	candidate := strings.TrimSuffix(host, ":443")
+	for _, pub := range publicOnly {
+		if candidate == pub {
+			return pub, true, true
+		}
+	}
+	return "", false, false
+}
+
+// isPublicOnlyBlockedPath reports whether path belongs to core's MCP, OAuth,
+// bundle, maintenance, or hosted sign-in surfaces that must never be exposed on
+// public-only custom domains.
+func isPublicOnlyBlockedPath(p, identityLoginPath string) bool {
+	if p == "/mcp" || strings.HasPrefix(p, "/mcp/") ||
+		p == "/oauth" || strings.HasPrefix(p, "/oauth/") ||
+		strings.HasPrefix(p, "/.well-known/oauth-") ||
+		p == "/bundle" || strings.HasPrefix(p, "/bundle/") ||
+		p == "/api/bundle" || strings.HasPrefix(p, "/api/bundle/") ||
+		p == "/api/context/maintenance" ||
+		p == "/api/collections/users" || strings.HasPrefix(p, "/api/collections/users/") {
+		return true
+	}
+	if identityLoginPath != "" && (p == identityLoginPath || strings.HasPrefix(p, identityLoginPath+"/")) {
+		return true
+	}
+	return false
 }
 
 type publicContextKey struct{}
@@ -166,6 +223,7 @@ type publicHandlerOptions struct {
 	limiter           *publicAuthLimiter
 	identityLoginPath string
 	additionalDomains []string
+	publicOnlyDomains []string
 }
 
 func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handler, opts publicHandlerOptions, mcp *mcpOAuth) http.Handler {
@@ -201,7 +259,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		matchedDomain, ok := matchPublicDomain(r.Host, domain, opts.additionalDomains)
+		matchedDomain, publicOnly, ok := matchHostedPublicDomain(r.Host, domain, opts.additionalDomains, opts.publicOnlyDomains)
 		if !ok {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Unexpected host.", http.StatusForbidden)
@@ -225,16 +283,21 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 			http.NotFound(w, r)
 			return
 		}
-		isOAuth := mcp != nil && oauthRoute(r.Method, r.URL.Path)
-		isOTP := hosted && r.Method == http.MethodPost && (r.URL.Path == "/api/collections/users/request-otp" || r.URL.Path == "/api/collections/users/auth-with-otp" || r.URL.Path == OTPCodePath)
-		isIdentityLogin := hosted && opts.identityLoginPath != "" && r.URL.Path == opts.identityLoginPath && (r.Method == http.MethodGet || r.Method == http.MethodPost)
+		if publicOnly && isPublicOnlyBlockedPath(r.URL.Path, opts.identityLoginPath) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
+		isOAuth := !publicOnly && mcp != nil && oauthRoute(r.Method, r.URL.Path)
+		isOTP := !publicOnly && hosted && r.Method == http.MethodPost && (r.URL.Path == "/api/collections/users/request-otp" || r.URL.Path == "/api/collections/users/auth-with-otp" || r.URL.Path == OTPCodePath)
+		isIdentityLogin := !publicOnly && hosted && opts.identityLoginPath != "" && r.URL.Path == opts.identityLoginPath && (r.Method == http.MethodGet || r.Method == http.MethodPost)
 		if hosted && (r.URL.Path == "/api/collections/users/auth-with-password" || r.URL.Path == "/api/bundle/redeem" || strings.HasPrefix(r.URL.Path, "/bundle/login")) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
 		// The product policy is the only public allowlist; an unset route denies everything.
-		if !isOAuth && !isOTP && (route == nil || !route(r.Method, r.URL.Path)) && !(uiDev && uiDevRoute(r.Method, r.URL.Path)) {
+		if !isOAuth && !isOTP && (route == nil || !route(r.Method, r.URL.Path)) && !(!publicOnly && uiDev && uiDevRoute(r.Method, r.URL.Path)) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

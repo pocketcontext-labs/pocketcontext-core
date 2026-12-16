@@ -461,3 +461,96 @@ func TestValidatePublicOnlyDomainsRefusals(t *testing.T) {
 		t.Fatal("expected non-hosted public-only domains to be refused")
 	}
 }
+
+func TestHostedPublicOnlyDomainsTrailingSlash(t *testing.T) {
+	a := newTestApp(t)
+	primary := "app.example.test"
+	publicOnly := "site.customer.test"
+	identityPath := "/api/fixture/identity-login"
+
+	cfg := fixtureConfig(func(method, p string) bool {
+		if method == http.MethodGet || method == http.MethodHead {
+			if p == "/docs" || p == "/docs/" || p == "/docs/guide/" {
+				return true
+			}
+		}
+		return fixturePublicRoute(method, p)
+	})
+	cfg.Hooks.Routes = func(e *core.ServeEvent) error {
+		e.Router.BindFunc(func(re *core.RequestEvent) error {
+			if re.Request.Host == publicOnly && (re.Request.URL.Path == "/docs" || re.Request.URL.Path == "/docs/" || re.Request.URL.Path == "/docs/guide/") {
+				return re.String(http.StatusOK, "SITE:"+re.Request.URL.Path)
+			}
+			return re.Next()
+		})
+		return nil
+	}
+	rt, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostedCfg := syntheticHostedConfig()
+	hostedCfg.OwnerEmail = a.user.Email()
+	hostedCfg.IdentityLoginPath = identityPath
+	ts, err := rt.NewTestServer(a.app, TestServerOptions{
+		Domain:            primary,
+		PublicOnlyDomains: []string{publicOnly},
+		Cache:             t.TempDir(),
+		Hosted:            true,
+		HostedConfig:      hostedCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean directory URLs with a single trailing slash succeed on public-only domains.
+	for _, p := range []string{"/docs", "/docs/", "/docs/guide/"} {
+		w := httptest.NewRecorder()
+		ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+publicOnly+p, nil))
+		if w.Code != http.StatusOK || w.Body.String() != "SITE:"+p {
+			t.Fatalf("public-only %s = %d %q, want 200 %q", p, w.Code, w.Body.String(), "SITE:"+p)
+		}
+	}
+
+	// Primary domain keeps strict path.Clean rejection for trailing slashes.
+	for _, p := range []string{"/docs/", "/docs/guide/"} {
+		w := httptest.NewRecorder()
+		ts.Public().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://"+primary+p, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("primary %s = %d, want 404", p, w.Code)
+		}
+	}
+
+	// Double slashes, dot segments, backslashes, encoded slashes, and blocked prefixes
+	// with trailing slashes remain refused on public-only domains.
+	refused := []string{
+		"//",
+		"/docs//",
+		"//docs/",
+		"/docs//guide/",
+		"/docs/./",
+		"/docs/../",
+		"/docs/%2f/",
+		"/docs/%5c/",
+		"/mcp/",
+		"/oauth/",
+		"/bundle/",
+		"/api/bundle/",
+		"/api/context/maintenance/",
+		"/api/collections/users/",
+		identityPath + "/",
+	}
+	for _, p := range refused {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://"+publicOnly+"/", nil)
+		req.URL.Path = p
+		if strings.Contains(p, "%") {
+			req.URL.RawPath = p
+			req.URL.Path = strings.NewReplacer("%2f", "/", "%5c", `\`).Replace(p)
+		}
+		ts.Public().ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("public-only refused path %q = %d, want 404", p, w.Code)
+		}
+	}
+}

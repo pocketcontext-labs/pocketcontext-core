@@ -124,7 +124,7 @@ func isPublicOnlyBlockedPath(p, identityLoginPath string) bool {
 		strings.HasPrefix(p, "/.well-known/oauth-") ||
 		p == "/bundle" || strings.HasPrefix(p, "/bundle/") ||
 		p == "/api/bundle" || strings.HasPrefix(p, "/api/bundle/") ||
-		p == "/api/context/maintenance" ||
+		p == "/api/context/maintenance" || strings.HasPrefix(p, "/api/context/maintenance/") ||
 		p == "/api/collections/users" || strings.HasPrefix(p, "/api/collections/users/") {
 		return true
 	}
@@ -277,8 +277,15 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 		}
 		// Refuse escaped separators and dot paths rather than relying on downstream
 		// router canonicalization to agree with this security boundary.
+		// Public-only custom domains (such as static websites) may receive directory
+		// URLs with a single trailing slash (e.g. "/docs/"); allow that exact form
+		// when the trimmed path is already clean while still refusing "//", dot
+		// segments, backslashes, and encoded separators.
 		escaped := strings.ToLower(r.URL.EscapedPath())
-		if r.URL.Path != path.Clean(r.URL.Path) || strings.Contains(r.URL.Path, "\\") || strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
+		cleanPath := path.Clean(r.URL.Path)
+		pathOK := r.URL.Path == cleanPath ||
+			(publicOnly && len(r.URL.Path) > 1 && strings.HasSuffix(r.URL.Path, "/") && !strings.HasSuffix(r.URL.Path, "//") && strings.TrimSuffix(r.URL.Path, "/") == cleanPath)
+		if !pathOK || strings.Contains(r.URL.Path, "\\") || strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

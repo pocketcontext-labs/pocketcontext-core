@@ -27,7 +27,7 @@ func oauthPageRuntime(t *testing.T, page OAuthPage) *Runtime {
 	return rt
 }
 
-// The golden files are the pages rendered before OAuthPage existed.
+// The golden files pin the default OAuth card rendering.
 func TestOAuthPageDefaultRenderingUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		file                string
@@ -39,15 +39,22 @@ func TestOAuthPageDefaultRenderingUnchanged(t *testing.T) {
 		{"connections_hosted", true, true},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			want, err := os.ReadFile(filepath.Join("testdata", "oauth_page_"+tc.file+".html"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			path := filepath.Join("testdata", "oauth_page_"+tc.file+".html")
 			title, name, redirect := "Authorize a connection", "Synthetic <client>", "https://client.example.com/callback?a=1&b=2"
 			if tc.connections {
 				title, name, redirect = "Connected apps", "", ""
 			}
-			if got := renderOAuthPage(t, testRT, title, name, redirect, tc.connections, tc.hosted); got != string(want) {
+			got := renderOAuthPage(t, testRT, title, name, redirect, tc.connections, tc.hosted)
+			if os.Getenv("UPDATE_OAUTH_GOLDENS") == "1" {
+				if err := os.WriteFile(path, []byte(got), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != string(want) {
 				t.Fatalf("default page changed:\n%s", got)
 			}
 		})
@@ -55,18 +62,32 @@ func TestOAuthPageDefaultRenderingUnchanged(t *testing.T) {
 }
 
 func TestOAuthPageCustomPresentationEscapesClientValues(t *testing.T) {
-	rt := oauthPageRuntime(t, OAuthPage{CSS: "body{color:#123456}", BrandHTML: `<div class="brand">Fixture brand</div>`, SignInPath: "/#/signin", ConnectionsPath: "/#/apps"})
+	icon := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="var(--accent)"/></svg>`
+	rt := oauthPageRuntime(t, OAuthPage{
+		CSS:              "body{color:#123456}",
+		BrandIconSVG:     icon,
+		SignInPath:       "/#/signin",
+		ConnectionsPath:  "/#/apps",
+		ConnectionsLabel: "Connect & MCP",
+	})
 	hostile := `<script>alert(1)</script>"'`
 	page := renderOAuthPage(t, rt, "Authorize a connection", hostile, "https://client.example.com/cb?x=<img>", false, true)
 	if strings.Contains(page, "<script>alert") || strings.Contains(page, "<img>") {
 		t.Fatalf("client value not escaped:\n%s", page)
 	}
-	for _, want := range []string{"&lt;script&gt;alert(1)&lt;/script&gt;", "<style>body{color:#123456}</style>", `<div class="brand">Fixture brand</div>`, `data-signin="/#/signin"`, `<a id="signin" hidden>Log in</a>`, `<a href="/#/apps">Manage connected apps</a>`} {
+	for _, want := range []string{
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		"<style>body{color:#123456}</style>",
+		`<div class="brand">` + icon + `<span>Fixture App</span></div>`,
+		`data-signin="/#/signin"`,
+		`<a id="signin" class="btn btn-primary">Sign in to Fixture App</a>`,
+		`<a href="/#/apps">Connect &amp; MCP</a>`,
+	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing %q in:\n%s", want, page)
 		}
 	}
-	for _, reject := range []string{"open the reader", "another tab", "#f5f3ed", `href="/oauth/connections"`} {
+	for _, reject := range []string{"open the reader", "another tab", "--bg:#f8f9fa", `href="/oauth/connections"`} {
 		if strings.Contains(page, reject) {
 			t.Errorf("unexpected %q in:\n%s", reject, page)
 		}
@@ -88,7 +109,7 @@ func TestOAuthPageSignInBranch(t *testing.T) {
 		t.Fatalf("connections page must keep its text:\n%s", connections)
 	}
 	script := oauthScript("synthetic.key")
-	for _, want := range []string{`dataset.signin`, `e.code==="login_required"`, `encodeURIComponent(location.pathname+location.search)`, `if(signIn&&!token())showSignIn("")`} {
+	for _, want := range []string{`dataset.signin`, `e.code==="login_required"`, `encodeURIComponent(location.pathname+location.search)`, `if(signIn&&!session.token){showSignIn("")}`, `meta-email`} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script lost %q", want)
 		}
@@ -101,6 +122,7 @@ func TestOAuthPageSignInBranch(t *testing.T) {
 func TestOAuthPageValidation(t *testing.T) {
 	bad := map[string]OAuthPage{
 		"closing style":      {CSS: "a{}</STYLE>"},
+		"icon script":        {BrandIconSVG: "<svg><script>alert(1)</script></svg>"},
 		"protocol relative":  {SignInPath: "//evil.example"},
 		"backslash":          {SignInPath: `/\evil.example`},
 		"absolute":           {SignInPath: "https://evil.example/"},
@@ -121,7 +143,7 @@ func TestOAuthPageValidation(t *testing.T) {
 			}
 		})
 	}
-	oauthPageRuntime(t, OAuthPage{SignInPath: "/#/signin", ConnectionsPath: "/#/connect"})
+	oauthPageRuntime(t, OAuthPage{SignInPath: "/#/signin", ConnectionsPath: "/#/connect", ConnectionsLabel: "Connect & MCP"})
 }
 
 func TestOAuthConnectionsRedirectKeepsJSONAPI(t *testing.T) {

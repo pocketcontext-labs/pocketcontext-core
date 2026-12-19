@@ -208,18 +208,23 @@ type OAuthConsentText struct {
 
 // OAuthPage is an application's optional presentation of the server-rendered
 // OAuth pages. Every field is trusted static application text, never request
-// data. An empty field keeps the plain page's behaviour for that part, so an
-// application that sets none renders exactly the plain page.
+// data. An empty field keeps the default card presentation for that part.
 type OAuthPage struct {
 	// CSS replaces the page's whole style sheet. The page's Content-Security-Policy
 	// still applies: no images, fonts or other external resources load. Style the
 	// [hidden] attribute if a rule would otherwise display a hidden element.
 	CSS string
-	// BrandHTML replaces the product name line above the title. It is emitted
-	// as-is and is not parsed as a template, so it cannot read client values.
+	// BrandHTML replaces the product header row above the badge and title. It is
+	// emitted as-is and is not parsed as a template, so it cannot read client
+	// values. Prefer BrandIconSVG unless the application needs custom header
+	// markup.
 	BrandHTML string
+	// BrandIconSVG is an optional inline SVG icon (rendered beside Product in
+	// the default brand row). It is emitted as-is and is not parsed as a
+	// template, so it cannot read client values.
+	BrandIconSVG string
 	// SignInPath is the same-origin reader path the consent page offers as its
-	// Log in action, replacing the instructions to sign in from another tab. The
+	// sign-in action, replacing the instructions to sign in from another tab. The
 	// page appends "?next=" and the percent-encoded /oauth/authorize request, so
 	// the path has no query; a fragment route such as "/#/signin" is allowed. The
 	// application must validate next before navigating to it.
@@ -228,6 +233,9 @@ type OAuthPage struct {
 	// navigation to /oauth/connections redirects there and the consent page
 	// links to it; the JSON API at /oauth/connections does not change.
 	ConnectionsPath string
+	// ConnectionsLabel names the connected-apps section linked from the footer
+	// (for example, "Connect & MCP"). Empty defaults to "Connected apps".
+	ConnectionsLabel string
 }
 
 // validate reports the first unsafe field. These values reach a Location header
@@ -235,6 +243,9 @@ type OAuthPage struct {
 func (p OAuthPage) validate() error {
 	if strings.Contains(strings.ToLower(p.CSS), "</style") {
 		return errors.New("Page.CSS must not close its style element")
+	}
+	if strings.Contains(strings.ToLower(p.BrandIconSVG), "<script") {
+		return errors.New("Page.BrandIconSVG must not contain script tags")
 	}
 	if p.SignInPath != "" {
 		if err := validateOAuthAppPath(p.SignInPath); err != nil {

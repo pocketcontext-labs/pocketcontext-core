@@ -31,7 +31,7 @@ try{
  const params=new URLSearchParams({client_id:client,redirect_uri:'https://client.example.com/callback',response_type:'code',code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url'),resource:origin+'/mcp',scope:'fixture.read',state:'synthetic-state'});
  const consent=await context.newPage();consent.on('pageerror',e=>problems.push(e.message));
  await consent.goto(origin+'/oauth/authorize?'+params);
- await consent.getByText('Registered callback: https://client.example.com/callback',{exact:true}).waitFor();
+ await consent.getByText('Callback: https://client.example.com/callback',{exact:true}).waitFor();
  assert.equal(await consent.locator('script').count(),1);
  for(const width of [390,320]){await consent.setViewportSize({width,height:844});assert(await consent.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'consent must fit mobile width')}
  await consent.setViewportSize({width:390,height:844});
@@ -59,7 +59,7 @@ try{
   const nativeParams=new URLSearchParams({client_id:registeredNative.data.client_id,redirect_uri:redirect,response_type:'code',code_challenge_method:'S256',code_challenge:createHash('sha256').update(nativeVerifier).digest('base64url'),scope:'fixture.read',state:'native-state'});
   const native=await context.newPage();native.on('pageerror',e=>problems.push(e.message));
   await native.goto(origin+'/oauth/authorize?'+nativeParams);
-  await native.getByText('Registered callback: '+redirect,{exact:true}).waitFor();
+  await native.getByText('Callback: '+redirect,{exact:true}).waitFor();
   const cdp=await context.newCDPSession(native);await cdp.send('Page.enable');
   let timer;
   const requested=new Promise((resolve,reject)=>{

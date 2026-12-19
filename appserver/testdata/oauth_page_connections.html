@@ -1,7 +1,37 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connected apps · Fixture App</title>
-<style>body{font:18px system-ui,sans-serif;background:#f5f3ed;color:#233c32;max-width:620px;margin:8vh auto;padding:24px;line-height:1.5;overflow-wrap:anywhere}button,a{font:inherit}button{padding:10px 18px;margin:8px 8px 8px 0;cursor:pointer}h1{line-height:1.15}#message{white-space:pre-wrap}li{margin:20px 0;overflow-wrap:anywhere}small{display:block;overflow-wrap:anywhere}a{color:inherit}</style>
-<script src="/oauth/app.js" defer></script></head><body data-connections="true"><p>Fixture App</p><h1>Connected apps</h1>
-<p>These apps can read fixture notes.</p><ul id="connections"></ul><button id="reload">Refresh connections</button>
-
-<p id="message" role="status"></p><p>If you are not signed in, open your fresh Fixture App reader sign-in link in another tab of this browser, then return here. Your setup agent can issue one with <code>open --public</code>. You can also <a href="/" target="_blank" rel="noopener">open the reader</a> and use your password if you set one.</p><p><a href="/oauth/connections">Manage connected apps</a></p></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connected apps — Fixture App</title>
+<style>:root{color-scheme:light dark;--bg:#f8f9fa;--card:#ffffff;--border:#e2e6ea;--text:#182026;--muted:#5c6b77;--accent:#275d45;--accent-hover:#1f4c38;--accent-text:#ffffff;--soft:#e9f2ee;--danger:#b42318;--danger-soft:#fef3f2}
+@media (prefers-color-scheme:dark){:root{--bg:#111518;--card:#181d21;--border:#2c353d;--text:#eef2f5;--muted:#98a6b3;--accent:#4c9a76;--accent-hover:#5db089;--accent-text:#0c1712;--soft:#1a2d24;--danger:#f97066;--danger-soft:#2e1717}.card{box-shadow:0 14px 36px rgba(0,0,0,.45)}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:1.5rem;background:var(--bg);color:var(--text);font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
+.card{width:min(440px,100%);background:var(--card);border:1px solid var(--border);border-radius:14px;padding:1.75rem;display:flex;flex-direction:column;gap:1rem;box-shadow:0 12px 32px rgba(0,0,0,.08)}
+.brand{display:inline-flex;align-items:center;gap:.5rem;font-weight:700;font-size:.9rem;letter-spacing:-.01em;color:var(--accent);line-height:1.2}
+.brand svg{display:block;flex-shrink:0}
+.badge{width:fit-content;padding:.2rem .6rem;border-radius:999px;font-size:.72rem;font-weight:600;background:var(--soft);color:var(--accent)}
+h1{margin:0;font-size:1.25rem;line-height:1.3;letter-spacing:-.02em;color:var(--text)}
+.meta,.desc,.foot{margin:0;font-size:.875rem;line-height:1.55;color:var(--muted)}
+.desc p{margin:0}
+.desc p+p{margin-top:.65rem}
+.meta strong,.desc strong,.foot strong{color:var(--text)}
+.desc a,.foot a{color:var(--text);font-weight:600;text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--border)}
+.desc a:hover,.foot a:hover{color:var(--accent);text-decoration-color:var(--accent)}
+.callback{font-size:.75rem;color:var(--muted);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:.55rem .75rem;word-break:break-all}
+.callback code,.desc code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text)}
+.actions{display:flex;gap:.65rem;flex-wrap:wrap;padding-top:.25rem}
+.actions-col{display:flex;flex-direction:column;gap:.65rem;padding-top:.25rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;border-radius:8px;padding:.65rem 1rem;font-size:.875rem;font-weight:600;cursor:pointer;border:1px solid transparent;text-decoration:none;font-family:inherit;transition:background-color 140ms ease,border-color 140ms ease;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn-primary{background:var(--accent);color:var(--accent-text);flex:1}
+.btn-primary:hover:not(:disabled){background:var(--accent-hover);color:var(--accent-text)}
+.btn-secondary{background:var(--card);color:var(--text);border-color:var(--border)}
+.btn-secondary:hover:not(:disabled){background:var(--bg)}
+.foot{font-size:.75rem;border-top:1px solid var(--border);padding-top:.85rem}
+.err{margin:0;font-size:.8125rem;color:var(--danger);background:var(--danger-soft);border-radius:8px;padding:.55rem .75rem;white-space:pre-wrap}
+.err:empty{display:none}
+#connections{margin:0;padding:0;list-style:none;border-top:1px solid var(--border)}
+#connections:empty{display:none}
+#connections li{padding:.75rem 0;border-bottom:1px solid var(--border);font-size:.875rem;color:var(--text);display:flex;flex-direction:column;gap:.5rem;align-items:flex-start}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media (max-width:480px){body{padding:1rem}.card{padding:1.25rem}}</style>
+<script src="/oauth/app.js" defer></script></head><body data-connections="true"><main class="card"><div class="brand"><span>Fixture App</span></div><div class="badge">MCP Connections</div><h1>Connected apps</h1><div class="desc"><p>These apps can read fixture notes.</p></div><ul id="connections"></ul><p id="message" class="err" role="status"></p><div class="actions"><button type="button" id="reload" class="btn btn-secondary">Refresh connections</button></div><p class="desc">If you are not signed in, open your fresh Fixture App reader sign-in link in another tab of this browser, then return here. Your setup agent can issue one with <code>open --public</code>. You can also <a href="/" target="_blank" rel="noopener">open the reader</a> and use your password if you set one.</p><p class="foot"><a href="/oauth/connections">Connected apps</a></p></main></body></html>

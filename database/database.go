@@ -31,5 +31,8 @@ func Connect(path string) (*dbx.DB, error) {
 		return nil, err
 	}
 	u := sqliteuri.File(abs)
+	q := u.Query()
+	q.Set("_txlock", "immediate")
+	u.RawQuery = q.Encode()
 	return dbx.Open("context_writer", u.String())
 }

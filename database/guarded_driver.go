@@ -162,6 +162,19 @@ func (c *guardedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (drive
 		return nil, err
 	}
 	c.transactionControl = true
+	if !c.frozen && !opts.ReadOnly {
+		// Acquire the WAL write lock up-front so busy_timeout waits cleanly
+		// for concurrent external writers (e.g. Litestream checkpoints) instead
+		// of failing read-to-write upgrades immediately with SQLITE_BUSY_SNAPSHOT.
+		_, err = c.raw.ExecContext(ctx, "BEGIN IMMEDIATE", nil)
+		c.transactionControl = false
+		if err != nil {
+			release()
+			return nil, err
+		}
+		c.txRelease = release
+		return &guardedTx{conn: c}, nil
+	}
 	raw, err := c.raw.BeginTx(ctx, opts)
 	c.transactionControl = false
 	if err != nil {
@@ -218,10 +231,21 @@ func (t *guardedTx) finish(commit bool) error {
 			t.conn.txRelease = nil
 		}
 	}()
-	if commit {
-		return t.raw.Commit()
+	if t.raw != nil {
+		if commit {
+			return t.raw.Commit()
+		}
+		return t.raw.Rollback()
 	}
-	return t.raw.Rollback()
+	if commit {
+		_, err := t.conn.raw.ExecContext(context.Background(), "COMMIT", nil)
+		if err != nil {
+			_, _ = t.conn.raw.ExecContext(context.Background(), "ROLLBACK", nil)
+		}
+		return err
+	}
+	_, err := t.conn.raw.ExecContext(context.Background(), "ROLLBACK", nil)
+	return err
 }
 func (t *guardedTx) Commit() error   { return t.finish(true) }
 func (t *guardedTx) Rollback() error { return t.finish(false) }

@@ -12,6 +12,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/pocketcontext-labs/pocketcontext-core/database"
+	"github.com/pocketcontext-labs/pocketcontext-core/sqliteuri"
 )
 
 func fixture(t *testing.T) (*database.Controller, *sql.DB, string) {
@@ -400,5 +401,96 @@ func TestPocketBaseBackupWithMaintenanceDriver(t *testing.T) {
 	defer app.ResetBootstrapState()
 	if err = app.CreateBackup(context.Background(), "synthetic-backup.zip"); err != nil {
 		t.Fatalf("PocketBase backup: %v", err)
+	}
+}
+
+func TestWritableTransactionUsesBeginImmediateAvoidsBusySnapshot(t *testing.T) {
+	_, db, dir := fixture(t)
+	u := sqliteuri.File(filepath.Join(dir, "data.db"))
+	q := u.Query()
+	q.Set("_busy_timeout", "10000")
+	u.RawQuery = q.Encode()
+	ext, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ext.Close()
+
+	// Simulate an external WAL writer (e.g. Litestream checkpoint/seq bump)
+	// holding the write lock briefly and advancing the WAL before committing.
+	extTx, err := ext.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extTx.Exec("INSERT INTO test(value) VALUES ('external-writer')"); err != nil {
+		extTx.Rollback()
+		t.Fatal(err)
+	}
+
+	releaseErr := make(chan error, 1)
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		releaseErr <- extTx.Commit()
+	}()
+
+	// With BEGIN IMMEDIATE, Begin() waits via busy_timeout for extTx to commit,
+	// so SELECT followed by INSERT sees the fresh WAL snapshot and never hits
+	// SQLITE_BUSY_SNAPSHOT ("database is locked").
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("Begin failed while external writer held lock: %v", err)
+	}
+	var before int
+	if err := tx.QueryRow("SELECT count(*) FROM test").Scan(&before); err != nil {
+		tx.Rollback()
+		t.Fatalf("SELECT inside tx: %v", err)
+	}
+	if before != 2 {
+		tx.Rollback()
+		t.Fatalf("expected to see committed external write (count=2), got %d", before)
+	}
+	if _, err := tx.Exec("INSERT INTO test(value) VALUES ('after-external')"); err != nil {
+		tx.Rollback()
+		t.Fatalf("INSERT after SELECT in tx failed: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+	if err := <-releaseErr; err != nil {
+		t.Fatalf("external commit failed: %v", err)
+	}
+}
+
+func TestReadOnlyTransactionDoesNotBlockOnExternalWriter(t *testing.T) {
+	_, db, dir := fixture(t)
+	u := sqliteuri.File(filepath.Join(dir, "data.db"))
+	q := u.Query()
+	q.Set("_busy_timeout", "10000")
+	u.RawQuery = q.Encode()
+	ext, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ext.Close()
+
+	extTx, err := ext.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extTx.Rollback()
+	if _, err := extTx.Exec("INSERT INTO test(value) VALUES ('uncommitted-external')"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("ReadOnly BeginTx blocked or failed: %v", err)
+	}
+	defer tx.Rollback()
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM test").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("ReadOnly SELECT: count=%d err=%v", count, err)
 	}
 }

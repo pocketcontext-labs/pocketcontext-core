@@ -295,7 +295,7 @@ func newPublicHandler(rt *Runtime, app core.App, domain string, next http.Handle
 			http.NotFound(w, r)
 			return
 		}
-		isOAuth := !publicOnly && mcp != nil && oauthRoute(r.Method, r.URL.Path)
+		isOAuth := !publicOnly && mcp != nil && mcp.handlesRoute(r.Method, r.URL.Path)
 		isOTP := !publicOnly && hosted && r.Method == http.MethodPost && (r.URL.Path == "/api/collections/users/request-otp" || r.URL.Path == "/api/collections/users/auth-with-otp" || r.URL.Path == OTPCodePath)
 		isIdentityLogin := !publicOnly && hosted && opts.identityLoginPath != "" && r.URL.Path == opts.identityLoginPath && (r.Method == http.MethodGet || r.Method == http.MethodPost)
 		if hosted && (r.URL.Path == "/api/collections/users/auth-with-password" || r.URL.Path == "/api/bundle/redeem" || strings.HasPrefix(r.URL.Path, "/bundle/login")) {

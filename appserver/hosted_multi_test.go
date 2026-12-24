@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"github.com/pocketcontext-labs/pocketcontext-core/mcpobserve"
 )
 
 // multiRT is the AccountsMulti variant of the fixture application.
@@ -626,4 +628,161 @@ func TestMultiHostedDatabaseRefusedForLocalServing(t *testing.T) {
 			t.Fatalf("%s serving started", name)
 		}
 	}
+}
+
+func TestHostedMultiMCPProfileAliases(t *testing.T) {
+	m := newMultiOAuth(t)
+	f := m.oauthFixture
+
+	// Protected resource metadata echoes the requested profile alias.
+	prm := f.request("GET", "/.well-known/oauth-protected-resource/mcp/work-1", "", "", "", 200)
+	if got := prm["resource"]; got != "https://knowledge.example.com/mcp/work-1" {
+		t.Fatalf("PRM resource = %v, want https://knowledge.example.com/mcp/work-1", got)
+	}
+
+	// Unauthenticated probe points WWW-Authenticate at the matching profile PRM.
+	probeReq := httptest.NewRequest("POST", "https://knowledge.example.com/mcp/work-1", strings.NewReader("{}"))
+	probeReq.RemoteAddr = "192.0.2.99:1234"
+	var obs bytes.Buffer
+	probeReq = probeReq.WithContext(mcpobserve.WithWriter(probeReq.Context(), &obs))
+	probeW := httptest.NewRecorder()
+	f.h.ServeHTTP(probeW, probeReq)
+	if probeW.Code != 401 {
+		t.Fatalf("unauthenticated /mcp/work-1 = %d, want 401", probeW.Code)
+	}
+	wantAuth := `Bearer resource_metadata="https://knowledge.example.com/.well-known/oauth-protected-resource/mcp/work-1", scope="fixture.read"`
+	if got := probeW.Header().Get("WWW-Authenticate"); got != wantAuth {
+		t.Fatalf("WWW-Authenticate = %q, want %q", got, wantAuth)
+	}
+	// Diagnostics must use the fixed template and never leak the client-supplied label.
+	if !strings.Contains(obs.String(), `"event":"mcp_http"`) || !strings.Contains(obs.String(), `"api_route":"/mcp/:profile"`) {
+		t.Fatalf("unexpected mcpobserve event: %s", obs.String())
+	}
+	if strings.Contains(obs.String(), "work-1") {
+		t.Fatalf("mcpobserve leaked raw profile label: %s", obs.String())
+	}
+
+	// PRM diagnostics must also collapse the profile label.
+	obs.Reset()
+	prmReq := httptest.NewRequest("GET", "https://knowledge.example.com/.well-known/oauth-protected-resource/mcp/secret-slot", nil)
+	prmReq.RemoteAddr = "192.0.2.100:1234"
+	prmReq = prmReq.WithContext(mcpobserve.WithWriter(prmReq.Context(), &obs))
+	prmW := httptest.NewRecorder()
+	f.h.ServeHTTP(prmW, prmReq)
+	if prmW.Code != 200 {
+		t.Fatalf("PRM /mcp/secret-slot = %d, want 200", prmW.Code)
+	}
+	if !strings.Contains(obs.String(), `"api_route":"/.well-known/oauth-protected-resource/mcp/:profile"`) || strings.Contains(obs.String(), "secret-slot") {
+		t.Fatalf("PRM mcpobserve leaked or misclassified route: %s", obs.String())
+	}
+
+	// Full OAuth lifecycle on two distinct profile URLs for two distinct accounts.
+	connectProfile := func(token, profile, verifier string) (string, string) {
+		t.Helper()
+		resource := "https://knowledge.example.com/mcp/" + profile
+		h := sha256.Sum256([]byte(verifier))
+		q := url.Values{
+			"client_id":             {m.client},
+			"redirect_uri":          {"https://client.example.com/callback"},
+			"response_type":         {"code"},
+			"code_challenge_method": {"S256"},
+			"code_challenge":        {base64.RawURLEncoding.EncodeToString(h[:])},
+			"resource":              {resource},
+			"scope":                 {"fixture.read"},
+			"state":                 {"synthetic-state"},
+		}
+		out := f.request("POST", "/oauth/authorize?"+q.Encode(), token, `{"approve":true}`, "application/json", 200)
+		u, err := url.Parse(out["redirect"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		form := url.Values{
+			"client_id":     {m.client},
+			"code":          {u.Query().Get("code")},
+			"redirect_uri":  {"https://client.example.com/callback"},
+			"code_verifier": {verifier},
+			"resource":      {resource},
+			"grant_type":    {"authorization_code"},
+		}
+		res := f.request("POST", "/oauth/token", "", form.Encode(), "application/x-www-form-urlencoded", 200)
+		return res["access_token"].(string), res["refresh_token"].(string)
+	}
+
+	ownerAccess, ownerRefresh := connectProfile(m.ownerToken, "work-1", strings.Repeat("a", 64))
+	memberAccess, _ := connectProfile(m.memberToken, "personal", strings.Repeat("b", 64))
+
+	if got := f.request("POST", "/mcp/work-1", ownerAccess, "{}", "application/json", 200)["user"]; got != m.owner.Id {
+		t.Fatalf("owner /mcp/work-1 reached %v, want %s", got, m.owner.Id)
+	}
+	if got := f.request("POST", "/mcp/personal", memberAccess, "{}", "application/json", 200)["user"]; got != m.member.Id {
+		t.Fatalf("member /mcp/personal reached %v, want %s", got, m.member.Id)
+	}
+
+	// Refresh with matching profile resource succeeds.
+	refreshForm := url.Values{
+		"client_id":     {m.client},
+		"refresh_token": {ownerRefresh},
+		"resource":      {"https://knowledge.example.com/mcp/work-1"},
+		"grant_type":    {"refresh_token"},
+	}
+	refreshed := f.request("POST", "/oauth/token", "", refreshForm.Encode(), "application/x-www-form-urlencoded", 200)
+	if got := f.request("POST", "/mcp/work-1", refreshed["access_token"].(string), "{}", "application/json", 200)["user"]; got != m.owner.Id {
+		t.Fatalf("refreshed owner /mcp/work-1 reached %v", got)
+	}
+
+	// Mismatched resource between /oauth/authorize and /oauth/token is rejected.
+	verifier := strings.Repeat("c", 64)
+	h := sha256.Sum256([]byte(verifier))
+	q := url.Values{
+		"client_id":             {m.client},
+		"redirect_uri":          {"https://client.example.com/callback"},
+		"response_type":         {"code"},
+		"code_challenge_method": {"S256"},
+		"code_challenge":        {base64.RawURLEncoding.EncodeToString(h[:])},
+		"resource":              {"https://knowledge.example.com/mcp/work-1"},
+		"scope":                 {"fixture.read"},
+	}
+	out := f.request("POST", "/oauth/authorize?"+q.Encode(), m.ownerToken, `{"approve":true}`, "application/json", 200)
+	u, err := url.Parse(out["redirect"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatchForm := url.Values{
+		"client_id":     {m.client},
+		"code":          {u.Query().Get("code")},
+		"redirect_uri":  {"https://client.example.com/callback"},
+		"code_verifier": {verifier},
+		"resource":      {"https://knowledge.example.com/mcp/personal"},
+		"grant_type":    {"authorization_code"},
+	}
+	if errObj := f.request("POST", "/oauth/token", "", mismatchForm.Encode(), "application/x-www-form-urlencoded", 400); errObj["error"] != "invalid_target" {
+		t.Fatalf("mismatched resource error = %v, want invalid_target", errObj["error"])
+	}
+
+	// Invalid profile labels are rejected at routing and OAuth resource validation.
+	for _, bad := range []string{"BAD", "-lead", "under_score", "a.b", "a/b", strings.Repeat("x", 33)} {
+		f.request("POST", "/mcp/"+bad, ownerAccess, "{}", "application/json", 404)
+		f.request("GET", "/.well-known/oauth-protected-resource/mcp/"+bad, "", "", "", 404)
+		badQ := url.Values{
+			"client_id":             {m.client},
+			"redirect_uri":          {"https://client.example.com/callback"},
+			"response_type":         {"code"},
+			"code_challenge_method": {"S256"},
+			"code_challenge":        {base64.RawURLEncoding.EncodeToString(h[:])},
+			"resource":              {"https://knowledge.example.com/mcp/" + bad},
+			"scope":                 {"fixture.read"},
+		}
+		f.request("GET", "/oauth/authorize?"+badQ.Encode(), "", "", "", 400)
+	}
+}
+
+func TestSingleAccountRejectsMCPProfileAliases(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.o.hosted = true
+	f.request("GET", "/.well-known/oauth-protected-resource/mcp/work", "", "", "", 404)
+	f.request("POST", "/mcp/work", "", "{}", "application/json", 404)
+	client := f.registration()
+	q := f.authorization(client, strings.Repeat("z", 64))
+	q.Set("resource", "https://knowledge.example.com/mcp/work")
+	f.request("GET", "/oauth/authorize?"+q.Encode(), "", "", "", 400)
 }

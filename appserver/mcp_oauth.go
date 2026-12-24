@@ -68,8 +68,8 @@ type oauthState struct {
 	UsedRefresh map[string]oauthAccess `json:"used_refresh"`
 }
 type oauthCode struct {
-	Client, Redirect, Challenge, User, KeyHash string
-	Expires                                    time.Time
+	Client, Redirect, Challenge, Resource, User, KeyHash string
+	Expires                                              time.Time
 }
 type mcpOAuth struct {
 	rt                *Runtime
@@ -106,6 +106,57 @@ func (o *mcpOAuth) clock() time.Time {
 }
 func (o *mcpOAuth) resource() string { return o.origin + "/mcp" }
 
+func (o *mcpOAuth) allowsProfilePaths() bool {
+	return o != nil && o.hosted && o.rt != nil && o.rt.cfg.Policy.Accounts == AccountsMulti
+}
+
+// validMCPProfile validates an opaque single-segment URL alias for /mcp/<profile>.
+// Labels never grant privileges; they only give URL-keyed OAuth clients separate slots.
+func validMCPProfile(label string) bool {
+	if len(label) < 1 || len(label) > 32 {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		c := label[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLower && !isDigit {
+				return false
+			}
+		} else if !isLower && !isDigit && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func mcpEndpointPath(p string, allowProfiles bool) (string, bool) {
+	if p == "/mcp" {
+		return "", true
+	}
+	if allowProfiles && strings.HasPrefix(p, "/mcp/") {
+		label := strings.TrimPrefix(p, "/mcp/")
+		if validMCPProfile(label) {
+			return label, true
+		}
+	}
+	return "", false
+}
+
+func mcpPRMPath(p string, allowProfiles bool) (string, bool) {
+	if p == "/.well-known/oauth-protected-resource" || p == "/.well-known/oauth-protected-resource/mcp" {
+		return "", true
+	}
+	if allowProfiles && strings.HasPrefix(p, "/.well-known/oauth-protected-resource/mcp/") {
+		label := strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/mcp/")
+		if validMCPProfile(label) {
+			return label, true
+		}
+	}
+	return "", false
+}
+
 func (o *mcpOAuth) requestOrigin(r *http.Request) string {
 	if origin, ok := PublicOrigin(r); ok {
 		if origin == o.origin {
@@ -138,7 +189,18 @@ func (o *mcpOAuth) acceptsResourceFor(values url.Values, origin string) bool {
 	if len(resources) != 1 {
 		return false
 	}
-	return resources[0] == origin+"/mcp" || resources[0] == o.resource()
+	raw := resources[0]
+	for _, base := range []string{origin, o.origin} {
+		if raw == base+"/mcp" {
+			return true
+		}
+		if o.allowsProfilePaths() && strings.HasPrefix(raw, base+"/mcp/") {
+			if validMCPProfile(strings.TrimPrefix(raw, base+"/mcp/")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func newMCPOAuth(app core.App, p *Project, domain string, mcp http.Handler, additionalDomains ...string) (*mcpOAuth, error) {
@@ -472,10 +534,22 @@ func (o *mcpOAuth) currentRedirectExceptions() map[string]bool {
 	return merged
 }
 func oauthRoute(method, p string) bool {
-	switch p {
-	case "/mcp":
+	return oauthRouteWithProfiles(method, p, false)
+}
+
+func (o *mcpOAuth) handlesRoute(method, p string) bool {
+	return oauthRouteWithProfiles(method, p, o.allowsProfilePaths())
+}
+
+func oauthRouteWithProfiles(method, p string, allowProfiles bool) bool {
+	if _, ok := mcpEndpointPath(p, allowProfiles); ok {
 		return method == "POST" || method == "GET" || method == "DELETE"
-	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server", "/oauth/app.js":
+	}
+	if _, ok := mcpPRMPath(p, allowProfiles); ok {
+		return method == "GET"
+	}
+	switch p {
+	case "/.well-known/oauth-authorization-server", "/oauth/app.js":
 		return method == "GET"
 	case "/oauth/authorize", "/oauth/connections":
 		return method == "GET" || method == "POST"
@@ -492,7 +566,9 @@ func (o *mcpOAuth) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-	if r.URL.Path != "/mcp" {
+	allowProfiles := o.allowsProfilePaths()
+	_, isMCP := mcpEndpointPath(r.URL.Path, allowProfiles)
+	if !isMCP {
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	}
 	if r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/revoke" || r.URL.Path == "/oauth/authorize" && r.Method == "POST" {
@@ -502,9 +578,19 @@ func (o *mcpOAuth) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reqOrigin := o.requestOrigin(r)
+	if prmProfile, ok := mcpPRMPath(r.URL.Path, allowProfiles); ok {
+		resource := reqOrigin + "/mcp"
+		if prmProfile != "" {
+			resource += "/" + prmProfile
+		}
+		oauthJSON(w, 200, map[string]any{"resource": resource, "authorization_servers": []string{reqOrigin}, "scopes_supported": []string{o.scope()}, "bearer_methods_supported": []string{"header"}, "resource_name": o.rt.cfg.Text.OAuthResourceName})
+		return
+	}
+	if isMCP {
+		o.access(w, r)
+		return
+	}
 	switch r.URL.Path {
-	case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp":
-		oauthJSON(w, 200, map[string]any{"resource": reqOrigin + "/mcp", "authorization_servers": []string{reqOrigin}, "scopes_supported": []string{o.scope()}, "bearer_methods_supported": []string{"header"}, "resource_name": o.rt.cfg.Text.OAuthResourceName})
 	case "/.well-known/oauth-authorization-server":
 		oauthJSON(w, 200, map[string]any{"issuer": reqOrigin, "authorization_endpoint": reqOrigin + "/oauth/authorize", "token_endpoint": reqOrigin + "/oauth/token", "registration_endpoint": reqOrigin + "/oauth/register", "revocation_endpoint": reqOrigin + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "token_endpoint_auth_methods_supported": []string{"none", "client_secret_basic", "client_secret_post"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{o.scope()}})
 	case "/oauth/register":
@@ -520,8 +606,6 @@ func (o *mcpOAuth) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/oauth/app.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = io.WriteString(w, oauthScript(o.rt.cfg.Identity.ReaderStorageKey))
-	case "/mcp":
-		o.access(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -688,7 +772,7 @@ func (o *mcpOAuth) authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		code := atomicfile.RandomHex(32)
-		o.codes[oauthHash(code)] = oauthCode{Client: c.ID, Redirect: q.Get("redirect_uri"), Challenge: q.Get("code_challenge"), User: user.Id, KeyHash: oauthHash(user.TokenKey()), Expires: now.Add(2 * time.Minute)}
+		o.codes[oauthHash(code)] = oauthCode{Client: c.ID, Redirect: q.Get("redirect_uri"), Challenge: q.Get("code_challenge"), Resource: q.Get("resource"), User: user.Id, KeyHash: oauthHash(user.TokenKey()), Expires: now.Add(2 * time.Minute)}
 		params.Set("code", code)
 		setOAuthOutcome(w, "consent_approved", "success")
 	}
@@ -796,6 +880,10 @@ func (o *mcpOAuth) token(w http.ResponseWriter, r *http.Request) {
 		challenge := sha256.Sum256([]byte(f.Get("code_verifier")))
 		if !ok || !now.Before(code.Expires) || code.Client != client.ID || code.Redirect != f.Get("redirect_uri") || !validVerifier(f.Get("code_verifier")) || subtle.ConstantTimeCompare([]byte(code.Challenge), []byte(base64.RawURLEncoding.EncodeToString(challenge[:]))) != 1 {
 			oauthError(w, 400, "invalid_grant", "Invalid or expired authorization code or PKCE verifier.")
+			return
+		}
+		if code.Resource != "" && f.Get("resource") != "" && f.Get("resource") != code.Resource {
+			oauthError(w, 400, "invalid_target", "The resource must be this MCP endpoint.")
 			return
 		}
 		refresh = atomicfile.RandomHex(32)
@@ -1042,7 +1130,11 @@ func (o *mcpOAuth) access(w http.ResponseWriter, r *http.Request) {
 		} else {
 			setOAuthOutcome(w, "invalid_token", "rejected")
 		}
-		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp", scope="%s"`, o.requestOrigin(r), o.scope()))
+		prmPath := "/.well-known/oauth-protected-resource/mcp"
+		if profile, ok := mcpEndpointPath(r.URL.Path, o.allowsProfilePaths()); ok && profile != "" {
+			prmPath += "/" + profile
+		}
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s%s", scope="%s"`, o.requestOrigin(r), prmPath, o.scope()))
 		oauthError(w, 401, "invalid_token", "Connect and authorize "+o.rt.cfg.Identity.DisplayName+" first.")
 		return
 	}

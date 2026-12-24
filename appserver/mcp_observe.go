@@ -111,9 +111,16 @@ func (o *mcpOAuth) observe(w http.ResponseWriter, r *http.Request, next http.Han
 		if status == 0 && completed {
 			status = 200
 		}
+		allowProfiles := o.allowsProfilePaths()
 		event := "oauth_complete"
-		if r.URL.Path == "/mcp" {
+		apiRoute := r.URL.Path
+		if profile, ok := mcpEndpointPath(r.URL.Path, allowProfiles); ok {
 			event = "mcp_http"
+			if profile != "" {
+				apiRoute = "/mcp/:profile"
+			}
+		} else if profile, ok := mcpPRMPath(r.URL.Path, allowProfiles); ok && profile != "" {
+			apiRoute = "/.well-known/oauth-protected-resource/mcp/:profile"
 		}
 		outcome, reason := out.outcome, out.reason
 		if !completed {
@@ -137,7 +144,7 @@ func (o *mcpOAuth) observe(w http.ResponseWriter, r *http.Request, next http.Han
 				outcome, reason = "success", "ok"
 			}
 		}
-		mcpobserve.Emit(ctx, mcpobserve.Event{Event: event, Method: r.Method, APIRoute: r.URL.Path, Outcome: outcome, Reason: reason, HTTPStatus: status, DurationMS: time.Since(start).Milliseconds(), ResponseBytes: out.bytes})
+		mcpobserve.Emit(ctx, mcpobserve.Event{Event: event, Method: r.Method, APIRoute: apiRoute, Outcome: outcome, Reason: reason, HTTPStatus: status, DurationMS: time.Since(start).Milliseconds(), ResponseBytes: out.bytes})
 	}()
 	next(out, r)
 	completed = true

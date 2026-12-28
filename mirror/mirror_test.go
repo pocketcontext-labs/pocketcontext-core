@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	_ "ganigeorgiev.com/pocketbase/pocketbase/migrations"
@@ -210,5 +211,58 @@ func TestCheckMemoryBudget(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("expected budget pass, got err=%v (rep=%+v)", err, rep)
+	}
+}
+
+func TestGlobalSearchPrimitives(t *testing.T) {
+	pq := ParseGlobalQuery(`"monthly invoice" hetzner -spam from:"Acme Billing" type:message has:note`, "type", "from", "has")
+	if len(pq.Phrases) != 1 || pq.Phrases[0] != "monthly invoice" {
+		t.Fatalf("unexpected phrases: %+v", pq.Phrases)
+	}
+	if len(pq.Terms) != 1 || pq.Terms[0] != "hetzner" {
+		t.Fatalf("unexpected terms: %+v", pq.Terms)
+	}
+	if len(pq.Excludes) != 1 || pq.Excludes[0] != "spam" {
+		t.Fatalf("unexpected excludes: %+v", pq.Excludes)
+	}
+	if got := pq.OperatorValues("from"); len(got) != 1 || got[0] != "Acme Billing" {
+		t.Fatalf("unexpected from operator: %+v", got)
+	}
+	if got := pq.OperatorValues("type"); len(got) != 1 || got[0] != "message" {
+		t.Fatalf("unexpected type operator: %+v", got)
+	}
+	if got := pq.OperatorValues("has"); len(got) != 1 || got[0] != "note" {
+		t.Fatalf("unexpected has operator: %+v", got)
+	}
+
+	score, ok, matchedFields := ScoreTextFields(pq, []ScoredField{
+		{Name: "subject", Text: "Monthly Invoice from Hetzner Cloud", Weight: 4.0},
+		{Name: "body", Text: "Receipt attached for December.", Weight: 2.0},
+	})
+	if !ok || score <= 0 || len(matchedFields) != 1 || matchedFields[0] != "subject" {
+		t.Fatalf("expected positive subject match, got score=%v ok=%v fields=%v", score, ok, matchedFields)
+	}
+
+	if _, okExcluded, _ := ScoreTextFields(pq, []ScoredField{
+		{Name: "subject", Text: "Monthly Invoice Hetzner spam", Weight: 4.0},
+	}); okExcluded {
+		t.Fatalf("expected -spam exclusion to reject document")
+	}
+
+	longText := strings.Repeat("alpha beta gamma ", 15) + "critical Hetzner monthly invoice details " + strings.Repeat("delta epsilon ", 15)
+	snippet := BuildCenteredSnippet(longText, pq.HighlightTerms, 100)
+	if !strings.Contains(strings.ToLower(snippet), "monthly invoice") {
+		t.Fatalf("expected snippet centered around phrase, got %q", snippet)
+	}
+
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	if boost := RecencyScoreBoost("2026-12-27T10:00:00Z", now); boost != 18 {
+		t.Fatalf("expected 18 boost for 1-day-old item, got %v", boost)
+	}
+	if !MatchesDateWindow("2026-12-25T10:00:00Z", "7d", now) {
+		t.Fatalf("expected 3-day-old timestamp to match 7d")
+	}
+	if MatchesDateWindow("2026-10-01T10:00:00Z", "7d", now) {
+		t.Fatalf("expected 88-day-old timestamp not to match 7d")
 	}
 }

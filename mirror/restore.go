@@ -207,6 +207,12 @@ func RestorePortableBackupInPlace(ctx context.Context, opts RestoreInPlaceOption
 	// Best-effort passive WAL checkpoint so standalone readers see fresh pages quickly.
 	_, _ = conn.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
 
+	// Release the single connection before running AfterRestore so callers may
+	// safely query db without contending on MaxOpenConns(1).
+	_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+	_, _ = conn.ExecContext(context.Background(), "DETACH DATABASE backup_src")
+	_ = conn.Close()
+
 	if opts.AfterRestore != nil {
 		if err := opts.AfterRestore(ctx, db); err != nil {
 			return nil, fmt.Errorf("post-restore hook: %w", err)
@@ -260,11 +266,31 @@ func ScrubTables(ctx context.Context, dbPath string, tables ...string) error {
 	return nil
 }
 
-// PreserveLocalUserAuth copies the existing local owner's password hash and
-// tokenKey from existingDBPath into restoredDBPath (if existingDBPath exists
-// and has a users row) so standalone offline CLI restores do not lock out the
-// local reader password after restoring a scrubbed archive.
+// PreserveLocalUserAuth re-enables standalone password authentication on the
+// restored users collection (which hosted archives may have disabled in favor
+// of external identity sign-in) and, when existingDBPath already has a local
+// owner account, copies its password hash and tokenKey into restoredDBPath so
+// offline CLI restores never lock out the local reader password.
 func PreserveLocalUserAuth(ctx context.Context, existingDBPath, restoredDBPath, ownerEmail string) error {
+	dstURI := sqliteuri.File(restoredDBPath)
+	dstURI.RawQuery = "_busy_timeout=5000"
+	dstDB, err := sql.Open("sqlite3", dstURI.String())
+	if err != nil {
+		return err
+	}
+	defer dstDB.Close()
+
+	// Ensure standalone password auth is enabled on the restored users collection.
+	var hasCollections int
+	if err := dstDB.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='_collections'").Scan(&hasCollections); err == nil && hasCollections > 0 {
+		_, _ = dstDB.ExecContext(
+			ctx,
+			`UPDATE _collections
+			 SET options = json_set(options, '$.passwordAuth.enabled', json('true'))
+			 WHERE name = 'users' AND options != '' AND json_valid(options)`,
+		)
+	}
+
 	if strings.TrimSpace(existingDBPath) == "" {
 		return nil
 	}
@@ -291,14 +317,6 @@ func PreserveLocalUserAuth(ctx context.Context, existingDBPath, restoredDBPath, 
 	if err != nil || passwordHash == "" {
 		return nil
 	}
-
-	dstURI := sqliteuri.File(restoredDBPath)
-	dstURI.RawQuery = "_busy_timeout=5000"
-	dstDB, err := sql.Open("sqlite3", dstURI.String())
-	if err != nil {
-		return err
-	}
-	defer dstDB.Close()
 
 	var hasUsers int
 	if err := dstDB.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'").Scan(&hasUsers); err != nil || hasUsers == 0 {

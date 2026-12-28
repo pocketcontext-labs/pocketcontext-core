@@ -125,9 +125,11 @@ func TestRestorePortableBackupInPlaceRoundTripAndCompatibility(t *testing.T) {
 		t.Fatalf("expected local ingest token preserved, got %q (err=%v)", tokLabel, err)
 	}
 
-	// 7. Verify PreserveLocalUserAuth works for offline CLI restore
+	// 7. Verify PreserveLocalUserAuth works for offline CLI restore (including re-enabling passwordAuth)
 	cliRestored := filepath.Join(tmp, "cli-restored.db")
 	createTestSQLite(t, cliRestored,
+		`CREATE TABLE _collections (id TEXT PRIMARY KEY, name TEXT, options TEXT);`,
+		`INSERT INTO _collections VALUES ('ucol', 'users', '{"passwordAuth":{"enabled":false,"identityFields":["email"]}}');`,
 		`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT, password TEXT, tokenKey TEXT, created TEXT);`,
 		`INSERT INTO users VALUES ('u1', 'hosted@example.test', 'scrubbed-pw', 'scrubbed-tk', '2026-01-01');`,
 	)
@@ -142,5 +144,9 @@ func TestRestorePortableBackupInPlaceRoundTripAndCompatibility(t *testing.T) {
 	defer db2.Close()
 	if err := db2.QueryRow("SELECT email, password FROM users LIMIT 1").Scan(&email, &pw); err != nil || email != "account@local.invalid" || pw != "local-pw-hash" {
 		t.Fatalf("expected PreserveLocalUserAuth to keep local password hash, got email=%q pw=%q err=%v", email, pw, err)
+	}
+	var pwEnabled int
+	if err := db2.QueryRow("SELECT json_extract(options, '$.passwordAuth.enabled') FROM _collections WHERE name='users'").Scan(&pwEnabled); err != nil || pwEnabled != 1 {
+		t.Fatalf("expected PreserveLocalUserAuth to re-enable passwordAuth, got %d (err=%v)", pwEnabled, err)
 	}
 }

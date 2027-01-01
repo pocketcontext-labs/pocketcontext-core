@@ -36,7 +36,6 @@ var DefaultLargeTextFieldNames = map[string]bool{
 	"snippet":         true,
 	"summary":         true,
 	"summary_md":      true,
-	"summary_tldr":    true,
 	"transcript_text": true,
 	"template":        true,
 	"quoted_body":     true,
@@ -86,8 +85,7 @@ func CheckTextFieldLimits(app core.App, opts TextFieldLintOptions) ([]string, er
 				}
 			case DefaultLargeTextFieldNames[lname] || extra[lname] ||
 				strings.HasSuffix(lname, "_json") ||
-				strings.HasSuffix(lname, "_md") ||
-				strings.HasSuffix(lname, "_text"):
+				strings.HasSuffix(lname, "_md"):
 				if tf.Max < minLarge {
 					violations = append(violations, fmt.Sprintf("%s.%s: TextField.Max=%d < required %d for large text column (0 defaults to 5000 in PocketBase)", col.Name, tf.Name, tf.Max, minLarge))
 				}

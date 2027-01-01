@@ -22,7 +22,7 @@ Applications require a tagged release in `go.mod` and pass everything that is th
 | `tunnel` | Tailcat private tunnel: one project port, loopback only. |
 | `appserver` | `New`, `Project`, `Store`, `Serve`, `Health`, local routes, public listeners, OAuth, hosted mode. |
 | `appserver/routepolicytest` | Frozen negative route set applications check their policy against. |
-| `mirror` | Product-agnostic guardrails for passive-capture mirror apps: `ExtensionOriginPolicy`, case-consistent `RecordID`, revocable SHA-256 ingest tokens, PocketBase `TextField.Max` schema linter, suspend/resume-safe loopback proxy transport, and Drop memory-budget helper. |
+| `mirror` | Product-agnostic guardrails for passive-capture mirror apps: `ExtensionOriginPolicy`, case-consistent `RecordID`, revocable SHA-256 `IngestTokenStore` (with zero-write `AuthenticateReadOnly` and 1h write throttling), `ExtensionStatusStore`, MCP `StripBinaryMedia`/`MarshalWithoutBinaryMedia`, PocketBase `TextField.Max` schema linter, suspend/resume-safe loopback proxy transport, global search scoring, and Drop memory-budget helper. |
 | `appserver.TestServer`, `Runtime.HooksConfig` | The real local routes, reader and public handler composed around an application's app, for that application's tests (`TestServerOptions.HostedProxy` applies a hosted proxy). |
 
 `tools/` holds the repository checks (`name_check.py`, `identity_scan.py`, `build_tags_sync.py`) and `shared_file_diff.py`, which each application release runs against the other application's shared non-Go files.

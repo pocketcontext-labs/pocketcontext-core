@@ -23,20 +23,26 @@ type TextFieldLintOptions struct {
 // DefaultLargeTextFieldNames lists column names that routinely exceed
 // PocketBase's implicit 5000-character TextField limit in mirror applications.
 var DefaultLargeTextFieldNames = map[string]bool{
-	"body":         true,
-	"body_html":    true,
-	"body_text":    true,
-	"bio":          true,
-	"about":        true,
-	"notes":        true,
-	"caption":      true,
-	"description":  true,
-	"snippet":      true,
-	"summary":      true,
-	"quoted_body":  true,
-	"raw_json":     true,
-	"headers_json": true,
-	"value_json":   true,
+	"body":            true,
+	"body_html":       true,
+	"body_text":       true,
+	"body_md":         true,
+	"content_md":      true,
+	"bio":             true,
+	"about":           true,
+	"notes":           true,
+	"caption":         true,
+	"description":     true,
+	"snippet":         true,
+	"summary":         true,
+	"summary_md":      true,
+	"summary_tldr":    true,
+	"transcript_text": true,
+	"template":        true,
+	"quoted_body":     true,
+	"raw_json":        true,
+	"headers_json":    true,
+	"value_json":      true,
 }
 
 // CheckTextFieldLimits inspects every base collection in app and returns a list
@@ -78,7 +84,10 @@ func CheckTextFieldLimits(app core.App, opts TextFieldLintOptions) ([]string, er
 				if tf.Max < minMedia {
 					violations = append(violations, fmt.Sprintf("%s.%s: TextField.Max=%d < required %d for inline media/data column (0 defaults to 5000 in PocketBase)", col.Name, tf.Name, tf.Max, minMedia))
 				}
-			case DefaultLargeTextFieldNames[lname] || extra[lname] || strings.HasSuffix(lname, "_json"):
+			case DefaultLargeTextFieldNames[lname] || extra[lname] ||
+				strings.HasSuffix(lname, "_json") ||
+				strings.HasSuffix(lname, "_md") ||
+				strings.HasSuffix(lname, "_text"):
 				if tf.Max < minLarge {
 					violations = append(violations, fmt.Sprintf("%s.%s: TextField.Max=%d < required %d for large text column (0 defaults to 5000 in PocketBase)", col.Name, tf.Name, tf.Max, minLarge))
 				}
